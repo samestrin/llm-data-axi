@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Seven commands carry a `help[]` list of next steps when a result is empty or cut.** `count` (a zero count in checkboxes, lines or files mode), `highest` (no numbered match), `multiexists` (any path missing, in the exit-1 error fields and under `--no-fail`), `tree` (an empty directory, plus an entry naming `--max-entries` when the output is truncated), `stats` (an empty directory), `discover-tests` (no test files) and `detect` (an unknown stack, or a `--dirs` run where no component exists) now print `help` in TOON and `--json`, `--min` included. Each hint leaves out a flag the caller already passed; a non-empty result and `--plain` output carry no `help` key, and no existing output field changes.
 - **`markdown` and `json query` are new commands, with five MCP tools.** `markdown headers`, `section`, `frontmatter` and `tasks` read one part of a markdown file with a fence-aware scanner, and `json query` reads one value from a JSON file by dot-notation path. The MCP server exposes `markdown_headers`, `markdown_section`, `markdown_frontmatter`, `markdown_tasks` and `json_query`, for 25 tools.
 
 ### Fixed
