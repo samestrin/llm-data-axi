@@ -154,6 +154,36 @@ func TestJSONQueryLargeNumberUnrounded(t *testing.T) {
 	}
 }
 
+// Defends epic 23 criterion 1 (the documented quote): TOON prints an integer
+// above 2^53 as a quoted string holding every digit, because go-axi re-parses
+// a bare json.Number into float64 and the digits die. In-range numbers stay
+// bare. Exact whole lines are pinned, so both dropping the quote (digits
+// round) and quoting everything (in-range numbers become strings) go red.
+func TestJSONQueryTOONLargeIntegerQuotedInRangeBare(t *testing.T) {
+	f := writeJSONFixture(t, `{"id": 12345678901234567890, "n": 7, "f": 1.5}`)
+	cases := []struct{ path, wantLine string }{
+		{"id", `value: "12345678901234567890"`},
+		{"n", "value: 7"},
+		{"f", "value: 1.5"},
+	}
+	for _, c := range cases {
+		out, code := runJSONQuery(t, "query", f, c.path)
+		if code != 0 {
+			t.Fatalf("%s: exit %d, want 0\n%s", c.path, code, out)
+		}
+		found := false
+		for _, line := range strings.Split(out, "\n") {
+			if line == c.wantLine {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: no exact line %q in TOON output:\n%s", c.path, c.wantLine, out)
+		}
+	}
+}
+
 // Defends Decision 6: invalid JSON is exit 1, and so is a file holding a
 // second document after the first, which a single Decode would ignore.
 func TestJSONQueryInvalidJSONIsExit1(t *testing.T) {
