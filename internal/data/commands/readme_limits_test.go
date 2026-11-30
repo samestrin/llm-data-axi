@@ -3,6 +3,8 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -98,6 +100,16 @@ func TestReadmeLimitsMirrorTheCatalogException(t *testing.T) {
 			"home view",
 			"empty grep or multigrep",
 			"truncated search line",
+			"git-changes",
+			"multiexists",
+			"any missing path",
+			"empty or cut result",
+			"count",
+			"highest",
+			"tree",
+			"stats",
+			"discover-tests",
+			"detect",
 		},
 	}
 	for gap, phrases := range gaps {
@@ -108,6 +120,181 @@ func TestReadmeLimitsMirrorTheCatalogException(t *testing.T) {
 			if !strings.Contains(limits, p) {
 				t.Errorf("README.md ## Limits does not state %q (%s); it must mirror the catalog exception", p, gap)
 			}
+		}
+	}
+}
+
+// helpDriftRun is one empty-or-cut run of a command the README's Limits
+// bullet names. wantCode is the exit the run must have (a missing path is an
+// error, exit 1, and its help rides in the error document); chdir, when set,
+// is the directory the run happens in (git-changes outside a repository).
+type helpDriftRun struct {
+	args     []string
+	wantCode int
+	chdir    string
+}
+
+// helpDriftFixtures builds one empty-or-cut fixture per command that carries
+// help[] on a result. Every entry must stay a run the README bullet describes:
+// the drift test below compares this table's keys with the names in the bullet
+// and then runs each fixture, so removing a command's emptyHelp call fails
+// there instead of leaving the README advertising help the CLI no longer gives.
+func helpDriftFixtures(t *testing.T) map[string][]helpDriftRun {
+	t.Helper()
+
+	searchDir := grepFixture(t)
+
+	cutDir := t.TempDir()
+	// --max-size counts whole MB (minimum 1), so the cut fixture needs a file
+	// over 1MB; the same two files serve tree's --max-entries 1 cut.
+	zeroWriteFile(t, cutDir, "a.txt", strings.Repeat("x", 1024*1024+1))
+	zeroWriteFile(t, cutDir, "b.txt", "world\n")
+
+	notRepo := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(notRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkboxFree := zeroWriteFile(t, t.TempDir(), "notes.md", "# Nothing to do here\n")
+
+	unnumbered := t.TempDir()
+	zeroWriteFile(t, unnumbered, "notes.txt", "x\n")
+
+	missing := filepath.Join(t.TempDir(), "gone.txt")
+
+	emptyDir := t.TempDir()
+
+	return map[string][]helpDriftRun{
+		"grep":        {{args: []string{"grep", "absent", searchDir}}},
+		"multigrep":   {{args: []string{"multigrep", "--path", searchDir, "--keywords", "absent"}}},
+		"catfiles":    {{args: []string{"catfiles", cutDir, "--max-size", "1"}}},
+		"git-changes": {{args: []string{"git-changes"}, wantCode: 1, chdir: resolved}},
+		"count":       {{args: []string{"count", "--path", checkboxFree, "--mode", "checkboxes"}}},
+		"highest":     {{args: []string{"highest", "--path", unnumbered}}},
+		"multiexists": {
+			{args: []string{"multiexists", missing}, wantCode: 1},
+			{args: []string{"multiexists", missing, "--no-fail"}},
+		},
+		"tree": {
+			{args: []string{"tree", "--path", emptyDir}},
+			{args: []string{"tree", "--path", cutDir, "--max-entries", "1"}},
+		},
+		"stats":          {{args: []string{"stats", "--path", emptyDir}}},
+		"discover-tests": {{args: []string{"discover-tests", "--path", emptyDir}}},
+		"detect":         {{args: []string{"detect", "--path", emptyDir}}},
+	}
+}
+
+// readmeHelpBullet returns the Limits bullet that lists the help[] carriers.
+// A missing or renamed bullet fails the caller rather than matching against "".
+func readmeHelpBullet(t *testing.T) string {
+	t.Helper()
+	for _, line := range strings.Split(readmeFileSection(t, "Limits"), "\n") {
+		if strings.HasPrefix(line, "- `help[]`") {
+			return line
+		}
+	}
+	t.Fatal("README.md ## Limits has no bullet starting with - `help[]`")
+	return ""
+}
+
+// readmeHelpNames extracts the command names from the bullet: every backticked
+// token that is not the key itself or a flag, plus grep and multigrep, whose
+// entry is the plain phrase "empty grep or multigrep" the mirror test pins.
+func readmeHelpNames(t *testing.T, bullet string) []string {
+	t.Helper()
+	set := map[string]bool{}
+	for _, m := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(bullet, -1) {
+		tok := m[1]
+		if tok == "help[]" || strings.HasPrefix(tok, "--") {
+			continue
+		}
+		set[tok] = true
+	}
+	if !strings.Contains(strings.ToLower(bullet), "empty grep or multigrep") {
+		t.Errorf("the help[] bullet no longer names grep and multigrep via the phrase \"empty grep or multigrep\": %s", bullet)
+	} else {
+		set["grep"] = true
+		set["multigrep"] = true
+	}
+	var names []string
+	for n := range set {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Defends epic 22 T6's done-when: removing a command's help[] fails here. The
+// README bullet, the fixture table and the commands' actual output are three
+// lists of the same carriers; this test compares all three. A name added to
+// the README without a fixture (or a fixture without a README name) fails the
+// set comparison; a command that stops emitting help[] on its empty fixture
+// fails the run. The audit's principle-9 bullet must name the same commands,
+// so the three documents cannot drift apart one reword at a time.
+func TestReadmeHelpListMatchesTheCommandsThatEmitIt(t *testing.T) {
+	bullet := readmeHelpBullet(t)
+	named := readmeHelpNames(t, bullet)
+	fixtures := helpDriftFixtures(t)
+
+	var want []string
+	for cmd := range fixtures {
+		want = append(want, cmd)
+	}
+	sort.Strings(want)
+	if strings.Join(named, ",") != strings.Join(want, ",") {
+		t.Errorf("README help[] carriers = %v; the commands with empty-result fixtures are %v; the bullet and the table must name the same commands", named, want)
+	}
+
+	for _, cmd := range want {
+		for _, run := range fixtures[cmd] {
+			restore := func() {}
+			if run.chdir != "" {
+				original, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chdir(run.chdir); err != nil {
+					t.Fatal(err)
+				}
+				restore = func() { _ = os.Chdir(original) }
+				t.Cleanup(func() { restore() })
+			}
+			code, stdout, _ := runCLI(t, append(append([]string(nil), run.args...), "--json")...)
+			if code != run.wantCode {
+				t.Errorf("%v --json exited %d, want %d:\n%s", run.args, code, run.wantCode, stdout)
+				restore()
+				continue
+			}
+			if help, ok := jsonHelp(t, stdout); !ok || len(help) == 0 {
+				t.Errorf("%s: %v --json carries no help[] (present %v); the README Limits bullet says it does:\n%s", cmd, run.args, ok, stdout)
+			}
+			code, toon, _ := runCLI(t, append(append([]string(nil), run.args...), "--axi")...)
+			if code != run.wantCode || !hasHelpKey(toon) {
+				t.Errorf("%s: %v --axi exited %d (want %d) or carries no help block:\n%s", cmd, run.args, code, run.wantCode, toon)
+			}
+			restore()
+		}
+	}
+
+	b, err := os.ReadFile(filepath.Join(repoRootDir, "docs", "axi-audit.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditBullet := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "- **`help[]` is scoped, not universal") {
+			auditBullet = line
+			break
+		}
+	}
+	if auditBullet == "" {
+		t.Fatal("docs/axi-audit.md has no `- **`help[]` is scoped, not universal` bullet")
+	}
+	for _, cmd := range want {
+		if !strings.Contains(auditBullet, "`"+cmd+"`") {
+			t.Errorf("the audit's help[] scope bullet does not name `%s`; it must list the same carriers as the README", cmd)
 		}
 	}
 }
