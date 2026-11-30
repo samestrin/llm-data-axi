@@ -101,11 +101,11 @@ var sweepTable = map[string]sweepEntry{
 		empty: func(fx sweepFixture) []string {
 			return []string{"git-context", "--path", fx.repo, "--since", "2099-01-01"}
 		},
-		// Known gap, filed as TECH DEBT on EST-9160 rather than fixed here
-		// (epic 18 file scope): commits is omitempty in git_context.go, so a
-		// run with no commits drops the key in TOON and --json.
-		emptyKeysReason: "commits is dropped when empty (git_context.go Commits omitempty); filed as TECH DEBT on EST-9160",
-		plainCount:      "COMMITS: 0",
+		// Epic 24 T1 closed the EST-9160 gap: commits and remotes are no
+		// longer omitempty and the empty paths return non-nil slices, so
+		// both keys ride along empty like every other command's lists.
+		emptyKeys:  []string{"commits", "remotes"},
+		plainCount: "COMMITS: 0",
 	},
 	"grep": {
 		missing:         func(fx sweepFixture) []string { return []string{"grep", "zzz", fx.missing} },

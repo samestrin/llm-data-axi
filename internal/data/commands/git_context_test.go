@@ -489,6 +489,70 @@ func TestGitContextSinceDate(t *testing.T) {
 	}
 }
 
+// TestGitContextEmptyLists defends the empty-list contract (epic 24 T1): a
+// repo with no matching commits and no remotes must carry commits and remotes
+// as empty lists in TOON and --json, never drop them (omitempty) or encode
+// them as null (a nil slice), and --plain must state both zero results. The
+// gap was filed as TECH DEBT on EST-9160; this is its fix.
+func TestGitContextEmptyLists(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	tmpDir := t.TempDir()
+	initGitRepo(t, tmpDir) // one commit dated 2025-12-24, no remotes
+
+	// --since 2099-01-01 matches no commit, so both lists come back empty.
+	run := func(extra ...string) string {
+		t.Helper()
+		args := append([]string{"git-context", "--path", tmpDir, "--since", "2099-01-01"}, extra...)
+		code, stdout, stderr := runCLI(t, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("%v: exit %d, stderr %q; stdout:\n%s", args, code, stderr, stdout)
+		}
+		return stdout
+	}
+
+	t.Run("json", func(t *testing.T) {
+		stdout := run("--json")
+		var res struct {
+			Commits []GitCommit `json:"commits"`
+			Remotes []GitRemote `json:"remotes"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+			t.Fatalf("parse: %v\n%s", err, stdout)
+		}
+		// A dropped key and a null both unmarshal to nil; only a real []
+		// gives a non-nil slice of length zero.
+		if res.Commits == nil || len(res.Commits) != 0 {
+			t.Errorf("commits is absent or null, want an empty list:\n%s", stdout)
+		}
+		if res.Remotes == nil || len(res.Remotes) != 0 {
+			t.Errorf("remotes is absent or null, want an empty list:\n%s", stdout)
+		}
+	})
+
+	t.Run("toon", func(t *testing.T) {
+		stdout := run()
+		// TOON spells an empty list as key[0]: (or key[0]{cols}:). A
+		// dropped key has no header; a nil slice prints null.
+		for _, key := range []string{"commits", "remotes"} {
+			if !toonEmpty(stdout, key) {
+				t.Errorf("TOON lacks the empty list %q:\n%s", key, stdout)
+			}
+		}
+	})
+
+	t.Run("plain", func(t *testing.T) {
+		stdout := run("--plain")
+		for _, want := range []string{"COMMITS: 0", "REMOTES: no remotes configured"} {
+			if !hasLine(stdout, want) {
+				t.Errorf("--plain must print the line %q:\n%s", want, stdout)
+			}
+		}
+	})
+}
+
 // TestParseGitRemotes defends the remotes list in git-context: each remote
 // keeps its own fetch and push URL, the list comes back sorted by name (it
 // was built from a map, so order changed run to run), and output with no
