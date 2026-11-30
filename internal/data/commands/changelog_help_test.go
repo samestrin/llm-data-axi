@@ -16,7 +16,7 @@ func TestChangelogNamesEveryCommandCarryingHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const prefix = "- **Seven commands carry a `help[]` list"
+	const prefix = "- **Seven more commands now carry a `help[]` list"
 	var entry string
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.HasPrefix(line, prefix) {
