@@ -556,7 +556,8 @@ func TestGitContextEmptyLists(t *testing.T) {
 // TestParseGitRemotes defends the remotes list in git-context: each remote
 // keeps its own fetch and push URL, the list comes back sorted by name (it
 // was built from a map, so order changed run to run), and output with no
-// remotes yields nothing rather than an empty entry. The inputs are captured
+// remotes yields a non-nil empty list (epic 24: the remotes key must encode
+// as [], never null), not an empty entry. The inputs are captured
 // `git remote -v` output (git 2.47.3), tab between name and URL.
 func TestParseGitRemotes(t *testing.T) {
 	tests := []struct {
@@ -612,14 +613,14 @@ func TestParseGitRemotes(t *testing.T) {
 		{
 			name:   "none",
 			output: "",
-			want:   nil,
+			want:   []GitRemote{},
 		},
 		{
 			// Lines that are not remote entries are skipped, not turned
 			// into a remote with empty URLs.
 			name:   "only unparseable lines",
 			output: "warning: something odd\n\n",
-			want:   nil,
+			want:   []GitRemote{},
 		},
 	}
 
@@ -634,8 +635,8 @@ func TestParseGitRemotes(t *testing.T) {
 }
 
 // TestGetGitRemotes defends the wiring around parseGitRemotes: a repo's
-// remotes reach git-context, and a directory git rejects yields no remotes
-// rather than an entry built from an error message.
+// remotes reach git-context, and a directory git rejects yields a non-nil
+// empty list (epic 24) rather than an entry built from an error message.
 func TestGetGitRemotes(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -658,8 +659,8 @@ func TestGetGitRemotes(t *testing.T) {
 	// still not a repository.
 	notRepo := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(notRepo))
-	if got := getGitRemotes(notRepo); got != nil {
-		t.Errorf("getGitRemotes(not a repo) = %#v, want nil", got)
+	if got := getGitRemotes(notRepo); got == nil || len(got) != 0 {
+		t.Errorf("getGitRemotes(not a repo) = %#v, want a non-nil empty list", got)
 	}
 }
 

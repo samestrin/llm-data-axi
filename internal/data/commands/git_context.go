@@ -32,9 +32,11 @@ type GitContext struct {
 	Repository GitRepository `json:"repository"`
 	Branch     GitBranch     `json:"branch"`
 	Status     GitStatus     `json:"status"`
-	Commits    []GitCommit   `json:"commits,omitempty"`
-	Remotes    []GitRemote   `json:"remotes,omitempty"`
-	Diff       string        `json:"diff,omitempty"`
+	// Commits and Remotes always ride along, empty lists included: a
+	// dropped key or a null hides an empty result from the caller (epic 24).
+	Commits []GitCommit `json:"commits"`
+	Remotes []GitRemote `json:"remotes"`
+	Diff    string      `json:"diff,omitempty"`
 }
 
 // GitRepository holds repository path info
@@ -243,10 +245,10 @@ func getGitCommits(path string, maxCommits int, since string) []GitCommit {
 
 	output, err := runGitOutput(path, args...)
 	if err != nil || output == "" {
-		return nil
+		return []GitCommit{}
 	}
 
-	var commits []GitCommit
+	commits := []GitCommit{}
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	for _, line := range lines {
 		parts := strings.SplitN(line, "|", 4)
@@ -266,13 +268,14 @@ func getGitCommits(path string, maxCommits int, since string) []GitCommit {
 func getGitRemotes(path string) []GitRemote {
 	output, err := runGitOutput(path, "remote", "-v")
 	if err != nil {
-		return nil
+		return []GitRemote{}
 	}
 	return parseGitRemotes(output)
 }
 
 // parseGitRemotes parses `git remote -v` output into one entry per remote,
-// sorted by name. It returns nil when the output names no remote.
+// sorted by name. It returns a non-nil empty list when the output names no
+// remote, so the remotes key encodes as [], never null or absent.
 func parseGitRemotes(output string) []GitRemote {
 	remoteMap := make(map[string]*GitRemote)
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -300,7 +303,7 @@ func parseGitRemotes(output string) []GitRemote {
 	}
 
 	if len(remoteMap) == 0 {
-		return nil
+		return []GitRemote{}
 	}
 
 	remotes := make([]GitRemote, 0, len(remoteMap))
