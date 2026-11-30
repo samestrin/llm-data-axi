@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **`json query` documents why a large integer is quoted in TOON.** An integer above 2^53 prints as a quoted string holding every digit, such as `value: "12345678901234567890"`, because go-axi cannot emit it bare without losing digits; `--json` and `--plain` print the bare number with every digit. `json query --help` and the README now say so, so a quoted value is no longer mistaken for a string (epic 23).
 - **`grep` states empty result lists on a zero-match run.** TOON and JSON now print `matches: []` and `files: []` instead of omitting those fields, so a run with no matches cannot read as missing output.
 - **`tree` states an empty `entries` list for an empty directory.** TOON and JSON now print `entries: []` instead of omitting the result; plain output is unchanged.
 - **`git-changes --path` rejects a filter that names no path.** A path that is neither on disk nor known to git now exits 1 with `path not found: <path>` instead of reporting zero changes. Deleted tracked files remain valid filters, and an unchanged existing path still reports `count: 0`.
