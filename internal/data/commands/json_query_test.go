@@ -195,9 +195,12 @@ func TestJSONQueryQuotedLargeIntegerDocumentedInHelpAndREADME(t *testing.T) {
 	if code != 0 || !strings.Contains(help, "Retrieve a value") {
 		t.Fatalf("json query --help: exit %d, want the help page\n%s", code, help)
 	}
+	// Whitespace is collapsed so a rewrap of the help paragraph is not a
+	// failure; the phrases themselves are still required word for word.
+	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 	texts := map[string]string{
-		"json query --help":   strings.ToLower(help),
-		"README.md ## Limits": strings.ToLower(readmeFileSection(t, "Limits")),
+		"json query --help":   norm(help),
+		"README.md ## Limits": norm(readmeFileSection(t, "Limits")),
 	}
 	phrases := []string{
 		"2^53",
