@@ -52,6 +52,9 @@ The first argument is always a file. A missing file, a directory, invalid
 JSON and a path that is not in the file are each exit 1; an empty path is a
 usage error (exit 2). A null at the path is a value and exits 0. Numbers are
 printed with the digits the file has, so integers past 2^53 are not rounded.
+In TOON an integer above 2^53 is printed as a quoted string holding every
+digit, such as value: "12345678901234567890", because go-axi cannot emit it
+bare without losing digits; --json and --plain print it as a bare number.
 
 Output Formats:
   default: TOON with path and value

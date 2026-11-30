@@ -184,6 +184,43 @@ func TestJSONQueryTOONLargeIntegerQuotedInRangeBare(t *testing.T) {
 	}
 }
 
+// Defends epic 23 T2's done-when: the quoted form for integers above 2^53 is
+// documented in both `json query --help` and the README's Limits section.
+// An agent reading a quoted value must be able to learn from either text that
+// the file holds a number and every digit survived. Each phrase is checked
+// against BOTH texts, so dropping or rewording the note on either side fails
+// here instead of silently leaving one document silent.
+func TestJSONQueryQuotedLargeIntegerDocumentedInHelpAndREADME(t *testing.T) {
+	help, code := runJSONQuery(t, "query", "--help")
+	if code != 0 || !strings.Contains(help, "Retrieve a value") {
+		t.Fatalf("json query --help: exit %d, want the help page\n%s", code, help)
+	}
+	// Whitespace is collapsed so a rewrap of the help paragraph is not a
+	// failure; the phrases themselves are still required word for word.
+	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	texts := map[string]string{
+		"json query --help":   norm(help),
+		"README.md ## Limits": norm(readmeFileSection(t, "Limits")),
+	}
+	phrases := []string{
+		"2^53",
+		"quoted string",
+		"every digit",
+		"go-axi",
+		`"12345678901234567890"`,
+		"--json",
+		"--plain",
+		"bare",
+	}
+	for name, text := range texts {
+		for _, p := range phrases {
+			if !strings.Contains(text, p) {
+				t.Errorf("%s does not state %q; it must document the quoted form for integers above 2^53", name, p)
+			}
+		}
+	}
+}
+
 // Defends Decision 6: invalid JSON is exit 1, and so is a file holding a
 // second document after the first, which a single Decode would ignore.
 func TestJSONQueryInvalidJSONIsExit1(t *testing.T) {
