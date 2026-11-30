@@ -3,9 +3,11 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -216,6 +218,126 @@ func TestJSONQueryQuotedLargeIntegerDocumentedInHelpAndREADME(t *testing.T) {
 		for _, p := range phrases {
 			if !strings.Contains(text, p) {
 				t.Errorf("%s does not state %q; it must document the quoted form for integers above 2^53", name, p)
+			}
+		}
+	}
+}
+
+// toonQueryValueToken returns the text after "value: " on the value line of
+// a TOON json query result, failing if there is not exactly one.
+func toonQueryValueToken(t *testing.T, out string) string {
+	t.Helper()
+	token := ""
+	count := 0
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "value: "); ok {
+			token = rest
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("want exactly one value line, got %d:\n%s", count, out)
+	}
+	return token
+}
+
+// Defends epic 23 criterion 2: TOON, --json and --plain must agree on the
+// value for every number form. Agree means equal decoded numeric value, so
+// TOON's 1000 agrees with the file's 1e3; values are compared exactly with
+// big.Rat, never through float64, so the comparison itself cannot round.
+// Integers past 2^53 are compared by their full digit string against the
+// literal in the file (TOON carries them quoted), and null must be null in
+// every format. Breaking exactifyNumbers so the TOON path rounds a large
+// integer or drops a digit turns this red.
+func TestJSONQueryFormatsAgreeOnNumberValues(t *testing.T) {
+	f := writeJSONFixture(t, `{"i":42,"f":1.5,"neg":-7,"negf":-2.5,"exp":1e3,"big":12345678901234567890,"bigneg":-9007199254740993,"none":null}`)
+	cases := []struct {
+		path   string
+		lit    string // the exact number text the file holds
+		bigInt bool   // past 2^53: full digit string, no float64 anywhere
+	}{
+		{path: "i", lit: "42"},
+		{path: "f", lit: "1.5"},
+		{path: "neg", lit: "-7"},
+		{path: "negf", lit: "-2.5"},
+		{path: "exp", lit: "1e3"},
+		{path: "big", lit: "12345678901234567890", bigInt: true},
+		{path: "bigneg", lit: "-9007199254740993", bigInt: true},
+		{path: "none", lit: "null"},
+	}
+	// exact decodes a number token without a float64 round trip.
+	exact := func(mode, tok string) *big.Rat {
+		t.Helper()
+		r, ok := new(big.Rat).SetString(tok)
+		if !ok {
+			t.Fatalf("%s: value %q is not a number", mode, tok)
+		}
+		return r
+	}
+	for _, c := range cases {
+		jsonOut, code := runJSONQuery(t, "query", f, c.path, "--json")
+		if code != 0 {
+			t.Fatalf("%s --json: exit %d\n%s", c.path, code, jsonOut)
+		}
+		gotPath, v := jsonQueryValue(t, jsonOut)
+		if gotPath != c.path {
+			t.Errorf("%s --json: path %q", c.path, gotPath)
+		}
+		plainOut, code := runJSONQuery(t, "query", f, c.path, "--plain")
+		if code != 0 {
+			t.Fatalf("%s --plain: exit %d\n%s", c.path, code, plainOut)
+		}
+		plainTok := strings.TrimSuffix(plainOut, "\n")
+		toonOut, code := runJSONQuery(t, "query", f, c.path)
+		if code != 0 {
+			t.Fatalf("%s TOON: exit %d\n%s", c.path, code, toonOut)
+		}
+		toonTok := toonQueryValueToken(t, toonOut)
+
+		if c.lit == "null" {
+			if v != nil {
+				t.Errorf("%s --json: value %#v, want nil", c.path, v)
+			}
+			if plainTok != "null" {
+				t.Errorf("%s --plain: %q, want null", c.path, plainTok)
+			}
+			if toonTok != "null" {
+				t.Errorf("%s TOON: %q, want null", c.path, toonTok)
+			}
+			continue
+		}
+
+		num, ok := v.(json.Number)
+		if !ok {
+			t.Fatalf("%s --json: value %#v is not a number", c.path, v)
+		}
+		jsonTok := num.String()
+
+		if c.bigInt {
+			// Full digit string against the file's literal, no float64.
+			// TOON carries these quoted; unquote to reach the digits.
+			toonDigits := toonTok
+			if strings.HasPrefix(toonTok, `"`) {
+				s, err := strconv.Unquote(toonTok)
+				if err != nil {
+					t.Fatalf("%s TOON: bad quoted value %q: %v", c.path, toonTok, err)
+				}
+				toonDigits = s
+			}
+			for mode, got := range map[string]string{"--json": jsonTok, "--plain": plainTok, "TOON": toonDigits} {
+				if got != c.lit {
+					t.Errorf("%s %s: digits %q, want the file's full digit string %q", c.path, mode, got, c.lit)
+				}
+			}
+			continue
+		}
+
+		// Equal decoded numeric value in all three formats: TOON's 1000
+		// agrees with the file's 1e3.
+		want := exact("file", c.lit)
+		for mode, tok := range map[string]string{"--json": jsonTok, "--plain": plainTok, "TOON": toonTok} {
+			if got := exact(mode, tok); got.Cmp(want) != 0 {
+				t.Errorf("%s %s: value %s (token %q), want decoded value %s", c.path, mode, got.RatString(), tok, want.RatString())
 			}
 		}
 	}
