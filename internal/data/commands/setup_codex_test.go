@@ -238,6 +238,22 @@ func TestSetupCodexMergesConfig(t *testing.T) {
 			in:   "[features]\nx = \"\"\"\na [\"\"\"\"\"\n[tui]\nhooks = false\n",
 			want: "[features]\nhooks = true\nx = \"\"\"\na [\"\"\"\"\"\n[tui]\nhooks = false\n",
 		},
+		// Up to two quotes against the closer belong to the string on the
+		// line that opened it too. Reading the fourth as opening a one-line
+		// string flipped every quote after it, so the quoted [ counted and
+		// the array's ] did not; [features] never ended, hooks = false was
+		// never found, and setup refused with "Key 'features.hooks' has
+		// already been defined". A quoted ] instead cancels out by chance.
+		{
+			name: "hooks off after a one-line multi-line string with a four-quote closer",
+			in:   "[features]\nnote = [\"\"\"x\"\"\"\", \"[y\"]\nhooks = false\n[tui]\nx = 1\n",
+			want: "[features]\nnote = [\"\"\"x\"\"\"\", \"[y\"]\nhooks = true\n[tui]\nx = 1\n",
+		},
+		{
+			name: "hooks off after a one-line multi-line literal string with a four-quote closer",
+			in:   "[features]\nnote = ['''x'''', '[y']\nhooks = false\n[tui]\nx = 1\n",
+			want: "[features]\nnote = ['''x'''', '[y']\nhooks = true\n[tui]\nx = 1\n",
+		},
 		{
 			name: "already on",
 			in:   "# keep me\n[features]\n  hooks   =   true\n",
