@@ -62,7 +62,7 @@ Key Format:
   items[0]        - array index
   deeply.nested.value - deep nesting
 
-Scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings.
+Untagged scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings.
 
 Output Formats:
   default: TOON with key and value

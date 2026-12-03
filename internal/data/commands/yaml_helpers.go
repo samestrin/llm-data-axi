@@ -142,31 +142,49 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	return data, nil
 }
 
-// yamlASTValue retains scalar source tokens in maps and sequences. JSON
-// numbers become json.Number (whose marshaler keeps their exact spelling),
+// yamlASTValue retains untagged scalar source tokens in maps and sequences.
+// JSON numbers become json.Number (whose marshaler keeps their exact spelling),
 // while YAML-only numeric forms and other plain scalars become strings.
 func yamlASTValue(node ast.Node) (interface{}, error) {
+	return yamlASTValueWithAnchors(node, make(map[string]ast.Node))
+}
+
+func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interface{}, error) {
 	switch n := node.(type) {
 	case *ast.DocumentNode:
-		return yamlASTValue(n.Body)
+		return yamlASTValueWithAnchors(n.Body, anchors)
 	case *ast.MappingNode:
 		result := make(map[string]interface{}, len(n.Values))
+		var merges []ast.Node
 		for _, entry := range n.Values {
+			if entry.Key.IsMergeKey() {
+				merges = append(merges, entry.Value)
+				continue
+			}
 			key := entry.Key.String()
 			if scalar, ok := entry.Key.(*ast.StringNode); ok {
 				key = fmt.Sprint(scalar.GetValue())
 			}
-			value, err := yamlASTValue(entry.Value)
+			value, err := yamlASTValueWithAnchors(entry.Value, anchors)
 			if err != nil {
 				return nil, err
 			}
 			result[key] = value
 		}
+		for _, merge := range merges {
+			value, err := yamlASTValueWithAnchors(merge, anchors)
+			if err != nil {
+				return nil, err
+			}
+			if err := yamlMergeMapping(result, value); err != nil {
+				return nil, err
+			}
+		}
 		return result, nil
 	case *ast.SequenceNode:
 		result := make([]interface{}, len(n.Values))
 		for i, item := range n.Values {
-			value, err := yamlASTValue(item)
+			value, err := yamlASTValueWithAnchors(item, anchors)
 			if err != nil {
 				return nil, err
 			}
@@ -174,13 +192,48 @@ func yamlASTValue(node ast.Node) (interface{}, error) {
 		}
 		return result, nil
 	case *ast.AnchorNode:
-		return yamlASTValue(n.Value)
+		anchors[n.Name.GetToken().Value] = n.Value
+		return yamlASTValueWithAnchors(n.Value, anchors)
+	case *ast.AliasNode:
+		name := n.Value.GetToken().Value
+		value := anchors[name]
+		if value == nil {
+			return nil, fmt.Errorf("cannot find anchor by alias name %s", name)
+		}
+		return yamlASTValueWithAnchors(value, anchors)
 	case *ast.TagNode:
-		return yamlASTValue(n.Value)
+		var value interface{}
+		if err := yaml.Unmarshal([]byte(n.String()), &value); err != nil {
+			return nil, fmt.Errorf("invalid tagged value: %w", err)
+		}
+		return value, nil
+	case *ast.LiteralNode:
+		return n.Value.GetValue(), nil
 	case ast.ScalarNode:
 		return yamlScalarValue(n), nil
 	default:
 		return nil, fmt.Errorf("unsupported YAML node %T", node)
+	}
+}
+
+func yamlMergeMapping(result map[string]interface{}, value interface{}) error {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, merged := range v {
+			if _, exists := result[key]; !exists {
+				result[key] = merged
+			}
+		}
+		return nil
+	case []interface{}:
+		for _, item := range v {
+			if err := yamlMergeMapping(result, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("YAML merge value must be a mapping or sequence of mappings, got %T", value)
 	}
 }
 

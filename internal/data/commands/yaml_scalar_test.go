@@ -92,7 +92,7 @@ func TestYAMLGetHelpStatesScalarSpellingRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	help := strings.Join(strings.Fields(out.String()), " ")
-	want := "Scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings."
+	want := "Untagged scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings."
 	if !strings.Contains(help, want) {
 		t.Errorf("yaml get --help does not state the scalar spelling rule %q:\n%s", want, out.String())
 	}
@@ -254,6 +254,28 @@ func TestYAMLASTValueDocumentAndUnsupportedNode(t *testing.T) {
 	}
 	if _, err := yamlASTValue(&ast.CommentGroupNode{}); err == nil {
 		t.Error("unsupported node returned no error")
+	}
+}
+
+func TestYAMLASTValueRejectsInvalidReferences(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "unknown alias", content: "value: *missing\n"},
+		{name: "scalar merge", content: "derived:\n  <<: 1\n"},
+		{name: "scalar in merge sequence", content: "derived:\n  <<: [1]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := yamlASTValue(file.Docs[0]); err == nil {
+				t.Error("invalid reference returned no error")
+			}
+		})
 	}
 }
 
