@@ -62,6 +62,8 @@ Key Format:
   items[0]        - array index
   deeply.nested.value - deep nesting
 
+Untagged scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings.
+
 Output Formats:
   default: TOON with key and value
   --plain: key: value
@@ -102,7 +104,7 @@ Examples:
 
 			// Format output
 			if GlobalAXIOutput {
-				return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{"key": key, "value": value})
+				return encodeYAMLTOON(cmd.OutOrStdout(), key, value)
 			}
 			if jsonOutput {
 				if minOutput {
