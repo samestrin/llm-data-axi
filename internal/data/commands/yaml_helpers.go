@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -202,11 +203,11 @@ func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interf
 		}
 		return yamlASTValueWithAnchors(value, anchors)
 	case *ast.TagNode:
-		var value interface{}
-		if err := yaml.Unmarshal([]byte(n.String()), &value); err != nil {
-			return nil, fmt.Errorf("invalid tagged value: %w", err)
+		value, err := yamlASTValueWithAnchors(n.Value, anchors)
+		if err != nil {
+			return nil, err
 		}
-		return value, nil
+		return yamlApplyTag(n.Start.Value, n, value)
 	case *ast.LiteralNode:
 		return n.Value.GetValue(), nil
 	case ast.ScalarNode:
@@ -234,6 +235,156 @@ func yamlMergeMapping(result map[string]interface{}, value interface{}) error {
 		return nil
 	default:
 		return fmt.Errorf("YAML merge value must be a mapping or sequence of mappings, got %T", value)
+	}
+}
+
+func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}, error) {
+	switch tag {
+	case "!!map":
+		if _, ok := value.(map[string]interface{}); !ok {
+			return nil, fmt.Errorf("YAML !!map value is not a mapping")
+		}
+		return value, nil
+	case "!!seq":
+		if _, ok := value.([]interface{}); !ok {
+			return nil, fmt.Errorf("YAML !!seq value is not a sequence")
+		}
+		return value, nil
+	case "!!str":
+		if literal, ok := node.Value.(*ast.LiteralNode); ok {
+			return literal.Value.GetValue(), nil
+		}
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!str value is not a scalar")
+		}
+		return text, nil
+	case "!!int":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!int value is not a scalar")
+		}
+		var signed int64
+		if err := yaml.Unmarshal([]byte(text), &signed); err == nil {
+			return signed, nil
+		}
+		var unsigned uint64
+		if err := yaml.Unmarshal([]byte(text), &unsigned); err == nil {
+			return unsigned, nil
+		}
+		return nil, fmt.Errorf("invalid !!int value %s", node.Value.String())
+	case "!!bool":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!bool value is not a scalar")
+		}
+		var boolean bool
+		if err := yaml.Unmarshal([]byte(text), &boolean); err != nil {
+			return nil, fmt.Errorf("invalid !!bool value %s: %w", node.Value.String(), err)
+		}
+		return boolean, nil
+	case "!!null":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!null value is not a scalar")
+		}
+		var null interface{}
+		if err := yaml.Unmarshal([]byte(text), &null); err != nil || null != nil {
+			return nil, fmt.Errorf("invalid !!null value %s", node.Value.String())
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unsupported YAML tag %s", tag)
+	}
+}
+
+func yamlTagScalarText(node ast.Node) (string, bool) {
+	switch n := node.(type) {
+	case *ast.StringNode:
+		if n.GetToken().Type == token.SingleQuoteType || n.GetToken().Type == token.DoubleQuoteType {
+			return fmt.Sprint(n.GetValue()), true
+		}
+		return n.GetToken().Value, true
+	case ast.ScalarNode:
+		return n.GetToken().Value, true
+	default:
+		return "", false
+	}
+}
+
+type yamlTOONNumberReplacement struct {
+	quoted string
+	raw    string
+}
+
+// encodeYAMLTOON uses the TOON encoder for all structure and quoting. Its JSON
+// projection normalizes json.Number through float64, so numbers whose source
+// spelling must survive are carried through as unique quoted placeholders and
+// restored after encoding. Placeholders are checked against keys and strings.
+func encodeYAMLTOON(w io.Writer, key string, value interface{}) error {
+	input := map[string]interface{}{"key": key, "value": value}
+	prefix := "llm-data-yaml-number"
+	for yamlTOONHasStringPrefix(input, prefix) {
+		prefix = "_" + prefix
+	}
+	var replacements []yamlTOONNumberReplacement
+	projected := yamlTOONProjectNumbers(input, prefix, &replacements)
+	var encoded bytes.Buffer
+	if err := output.EncodeAXI(&encoded, projected); err != nil {
+		return err
+	}
+	result := encoded.Bytes()
+	for _, replacement := range replacements {
+		result = bytes.ReplaceAll(result, []byte(replacement.quoted), []byte(replacement.raw))
+	}
+	_, err := w.Write(result)
+	return err
+}
+
+func yamlTOONHasStringPrefix(value interface{}, prefix string) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, prefix)
+	case map[string]interface{}:
+		for key, item := range v {
+			if strings.Contains(key, prefix) || yamlTOONHasStringPrefix(item, prefix) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if yamlTOONHasStringPrefix(item, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func yamlTOONProjectNumbers(value interface{}, prefix string, replacements *[]yamlTOONNumberReplacement) interface{} {
+	switch v := value.(type) {
+	case json.Number:
+		raw := v.String()
+		if !yamlTOONNumberCanStayBare(raw) {
+			return v
+		}
+		placeholder := fmt.Sprintf("%s:%d", prefix, len(*replacements))
+		*replacements = append(*replacements, yamlTOONNumberReplacement{quoted: strconv.Quote(placeholder), raw: raw})
+		return placeholder
+	case map[string]interface{}:
+		result := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			result[key] = yamlTOONProjectNumbers(item, prefix, replacements)
+		}
+		return result
+	case []interface{}:
+		result := make([]interface{}, len(v))
+		for i, item := range v {
+			result[i] = yamlTOONProjectNumbers(item, prefix, replacements)
+		}
+		return result
+	default:
+		return value
 	}
 }
 

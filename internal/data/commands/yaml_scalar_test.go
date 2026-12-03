@@ -198,6 +198,9 @@ func TestYAMLGetExplicitTags(t *testing.T) {
 	}{
 		{name: "string", spelling: "!!str 123", want: `"123"`},
 		{name: "integer", spelling: `!!int "123"`, want: "123"},
+		{name: "plain integer", spelling: "!!int 123", want: "123"},
+		{name: "unsigned integer", spelling: `!!int "18446744073709551615"`, want: "18446744073709551615"},
+		{name: "sequence", spelling: "!!seq [1.0]", want: "[1.0]"},
 		{name: "boolean", spelling: `!!bool "true"`, want: "true"},
 		{name: "null", spelling: `!!null ""`, want: "null"},
 		{name: "tagged mapping", spelling: "!!map {a: 1.0}", want: `{"a":1.0}`},
@@ -347,6 +350,9 @@ func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
 		content string
 	}{
 		{name: "invalid tagged integer", content: "value: !!int \"nope\"\n"},
+		{name: "invalid tagged boolean", content: "value: !!bool \"nope\"\n"},
+		{name: "invalid tagged null", content: "value: !!null \"nope\"\n"},
+		{name: "unsupported tag", content: "value: !!float 1.0\n"},
 		{name: "merge alias error", content: "derived:\n  <<: *missing\n"},
 		{name: "sequence alias error", content: "value: [*missing]\n"},
 	}
@@ -360,5 +366,59 @@ func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
 				t.Error("invalid nested value returned no error")
 			}
 		})
+	}
+}
+
+// Defends raw-number placeholders against collisions with user data in every
+// container shape. A collision must change the prefix, never the user's text.
+func TestYAMLGetTOONNumberPlaceholderCollisions(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "string value",
+			content: "value: \"llm-data-yaml-number:0\"\nn: 1.0\n",
+			want:    "key: value\nvalue: \"llm-data-yaml-number:0\"\n",
+		},
+		{
+			name:    "mapping key",
+			content: "value:\n  \"llm-data-yaml-number:key\": 1.0\n",
+			want:    "key: value\nvalue:\n  \"llm-data-yaml-number:key\": 1.0\n",
+		},
+		{
+			name:    "sequence value",
+			content: "value: [\"llm-data-yaml-number:0\", 1.0]\n",
+			want:    "key: value\nvalue[2]: \"llm-data-yaml-number:0\",1.0\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			if got := runYAMLScalar(t, file); got != tc.want {
+				t.Errorf("output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Defends tag shape guards that the parser can reject before yamlASTValue sees
+// them. Direct conversion tests ensure those guards cannot silently return a
+// successfully zero value if an AST is constructed differently.
+func TestYAMLApplyTagRejectsWrongShapes(t *testing.T) {
+	for _, tag := range []string{"!!str", "!!int", "!!bool", "!!null"} {
+		t.Run(tag, func(t *testing.T) {
+			node := &ast.TagNode{Value: &ast.MappingNode{}}
+			if _, err := yamlApplyTag(tag, node, map[string]interface{}{}); err == nil {
+				t.Error("non-scalar tag value returned no error")
+			}
+		})
+	}
+	if _, err := yamlApplyTag("!!map", &ast.TagNode{}, []interface{}{}); err == nil {
+		t.Error("!!map accepted a sequence")
+	}
+	if _, err := yamlApplyTag("!!seq", &ast.TagNode{}, map[string]interface{}{}); err == nil {
+		t.Error("!!seq accepted a mapping")
 	}
 }

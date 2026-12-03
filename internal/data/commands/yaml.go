@@ -104,14 +104,7 @@ Examples:
 
 			// Format output
 			if GlobalAXIOutput {
-				// go-axi normalises json.Number through float64, which rewrites
-				// spellings such as 1.0 and 1e3. Encode those scalar tokens
-				// directly; large integers retain go-axi's quoted form.
-				if number, ok := value.(json.Number); ok && yamlTOONNumberCanStayBare(number.String()) {
-					_, err := fmt.Fprintf(cmd.OutOrStdout(), "key: %s\nvalue: %s\n", key, number.String())
-					return err
-				}
-				return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{"key": key, "value": value})
+				return encodeYAMLTOON(cmd.OutOrStdout(), key, value)
 			}
 			if jsonOutput {
 				if minOutput {
