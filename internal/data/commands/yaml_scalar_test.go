@@ -32,33 +32,35 @@ func runYAMLScalarCommand(t *testing.T, args ...string) string {
 	return out.String()
 }
 
+// yamlScalarSpellings is epic 26's table of source spellings and the value
+// each one prints as in TOON, --json and --plain. get and multiget share it.
+var yamlScalarSpellings = []struct {
+	name     string
+	spelling string
+	toon     string
+	json     string
+	plain    string
+}{
+	{name: "decimal point", spelling: "1.0", toon: "1.0", json: "1.0", plain: "1.0"},
+	{name: "hexadecimal", spelling: "0x1F", toon: "0x1F", json: `"0x1F"`, plain: "0x1F"},
+	{name: "octal", spelling: "0777", toon: `"0777"`, json: `"0777"`, plain: "0777"},
+	{name: "exponent", spelling: "1e3", toon: "1e3", json: "1e3", plain: "1e3"},
+	{name: "above two to fifty three", spelling: "9007199254740993", toon: `"9007199254740993"`, json: "9007199254740993", plain: "9007199254740993"},
+	{name: "unsigned integer above signed maximum", spelling: "18446744073709551615", toon: `"18446744073709551615"`, json: "18446744073709551615", plain: "18446744073709551615"},
+	{name: "YAML yes", spelling: "yes", toon: "yes", json: `"yes"`, plain: "yes"},
+	{name: "YAML no", spelling: "no", toon: "no", json: `"no"`, plain: "no"},
+	{name: "null tilde", spelling: "~", toon: "null", json: "null", plain: ""},
+	{name: "JSON true", spelling: "true", toon: "true", json: "true", plain: "true"},
+	{name: "JSON false", spelling: "false", toon: "false", json: "false", plain: "false"},
+	{name: "JSON null", spelling: "null", toon: "null", json: "null", plain: ""},
+	{name: "quoted number", spelling: `"1.0"`, toon: `"1.0"`, json: `"1.0"`, plain: "1.0"},
+}
+
 // Defends epic 26's source-spelling contract: typed YAML decoding used to
 // print 1.0 as 1, 0x1F as 31, and 0777 as 511. Exact output assertions in all
 // three modes turn red if the read path returns the typed value again.
 func TestYAMLGetScalarSpellings(t *testing.T) {
-	cases := []struct {
-		name     string
-		spelling string
-		toon     string
-		json     string
-		plain    string
-	}{
-		{name: "decimal point", spelling: "1.0", toon: "1.0", json: "1.0", plain: "1.0"},
-		{name: "hexadecimal", spelling: "0x1F", toon: "0x1F", json: `"0x1F"`, plain: "0x1F"},
-		{name: "octal", spelling: "0777", toon: `"0777"`, json: `"0777"`, plain: "0777"},
-		{name: "exponent", spelling: "1e3", toon: "1e3", json: "1e3", plain: "1e3"},
-		{name: "above two to fifty three", spelling: "9007199254740993", toon: `"9007199254740993"`, json: "9007199254740993", plain: "9007199254740993"},
-		{name: "unsigned integer above signed maximum", spelling: "18446744073709551615", toon: `"18446744073709551615"`, json: "18446744073709551615", plain: "18446744073709551615"},
-		{name: "YAML yes", spelling: "yes", toon: "yes", json: `"yes"`, plain: "yes"},
-		{name: "YAML no", spelling: "no", toon: "no", json: `"no"`, plain: "no"},
-		{name: "null tilde", spelling: "~", toon: "null", json: "null", plain: ""},
-		{name: "JSON true", spelling: "true", toon: "true", json: "true", plain: "true"},
-		{name: "JSON false", spelling: "false", toon: "false", json: "false", plain: "false"},
-		{name: "JSON null", spelling: "null", toon: "null", json: "null", plain: ""},
-		{name: "quoted number", spelling: `"1.0"`, toon: `"1.0"`, json: `"1.0"`, plain: "1.0"},
-	}
-
-	for _, tc := range cases {
+	for _, tc := range yamlScalarSpellings {
 		t.Run(tc.name, func(t *testing.T) {
 			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
 			modes := []struct {
@@ -78,6 +80,53 @@ func TestYAMLGetScalarSpellings(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// Defends epic 26 contract item 3: multiget used to stringify every value
+// through formatValue, so --json gave "1" for 1.0, "31" for 0x1F and "" for ~
+// while get gave the file's spelling. Each row runs get and multiget on the
+// same file and requires the same value in every mode, so stringifying
+// multiget's results again turns this red.
+func TestYAMLMultigetMatchesGetScalarSpellings(t *testing.T) {
+	for _, tc := range yamlScalarSpellings {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
+			modes := []struct {
+				name     string
+				flags    []string
+				getWant  string
+				multiget string
+			}{
+				{name: "TOON", getWant: "key: value\nvalue: " + tc.toon + "\n", multiget: "value: " + tc.toon + "\n"},
+				{name: "JSON", flags: []string{"--json"}, getWant: `{"key":"value","value":` + tc.json + "}\n", multiget: `{"value":` + tc.json + "}\n"},
+				{name: "JSON min", flags: []string{"--json", "--min"}, getWant: tc.json + "\n", multiget: "[" + tc.json + "]\n"},
+				{name: "plain", flags: []string{"--plain"}, getWant: "value: " + tc.plain + "\n", multiget: "value=" + tc.plain + "\n"},
+				{name: "plain min", flags: []string{"--plain", "--min"}, getWant: tc.plain + "\n", multiget: tc.plain + "\n"},
+			}
+			for _, mode := range modes {
+				t.Run(mode.name, func(t *testing.T) {
+					if got := runYAMLScalar(t, file, mode.flags...); got != mode.getWant {
+						t.Fatalf("get output = %q, want %q", got, mode.getWant)
+					}
+					got := runYAMLScalarCommand(t, append([]string{"yaml", "multiget", "--file", file, "value"}, mode.flags...)...)
+					if got != mode.multiget {
+						t.Errorf("multiget output = %q, want %q (get's value)", got, mode.multiget)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends multiget's TOON path against the get-only number placeholder: with
+// several keys, every raw number must survive and keys must still be quoted.
+func TestYAMLMultigetTOONSeveralKeys(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "\"a: b\": 1.0\nc: 0x1F\nd: [1.0, 2.0]\n")
+	got := runYAMLScalarCommand(t, "yaml", "multiget", "--file", file, "a: b", "c", "d")
+	want := "\"a: b\": 1.0\nc: 0x1F\nd[2]: 1.0,2.0\n"
+	if got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
