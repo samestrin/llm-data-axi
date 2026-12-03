@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -682,5 +683,19 @@ func TestRuntimeStillHonoursValidCalls(t *testing.T) {
 				t.Errorf("--plain: exit %d output %q, want 0 and %q", code, stdout, c.want+"\n")
 			}
 		})
+	}
+}
+
+// Defends the end-before-start refusal when --end was never passed: it
+// defaults to now, so a future --start must say so rather than blame an --end
+// value the caller never typed.
+func TestRuntimeFutureStartNamesTheDefaultEnd(t *testing.T) {
+	future := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	code, stdout, _ := runCLI(t, "runtime", "--start", future, "--plain")
+	if code != 2 {
+		t.Errorf("exit %d, want 2: %q", code, stdout)
+	}
+	if !strings.Contains(stdout, "is before --start "+future+" (--end defaults to now)") {
+		t.Errorf("want the message to name the defaulted --end, got %q", stdout)
 	}
 }
