@@ -347,13 +347,15 @@ Examples:
 			}
 
 			// Get all values
-			results := make(map[string]string)
+			// Values keep the type and spelling get reports for them;
+			// only --plain stringifies, through the same formatValue as get.
+			results := make(map[string]interface{})
 			var orderedKeys []string
 			for _, key := range keys {
 				orderedKeys = append(orderedKeys, key)
 				value, found := getValueAtPath(data, key)
 				if found {
-					results[key] = formatValue(value)
+					results[key] = value
 				} else if defaultsMap != nil {
 					if def, ok := defaultsMap[key]; ok {
 						results[key] = def
@@ -367,12 +369,12 @@ Examples:
 
 			// Output
 			if GlobalAXIOutput {
-				return output.EncodeAXI(cmd.OutOrStdout(), results)
+				return encodeYAMLTOONValue(cmd.OutOrStdout(), results)
 			}
 			if jsonOutput {
 				if minOutput {
 					// --json --min: values as JSON array (preserves order)
-					orderedValues := make([]string, len(orderedKeys))
+					orderedValues := make([]interface{}, len(orderedKeys))
 					for i, key := range orderedKeys {
 						orderedValues[i] = results[key]
 					}
@@ -383,11 +385,11 @@ Examples:
 				}
 			} else if minOutput {
 				for _, key := range orderedKeys {
-					fmt.Fprintln(cmd.OutOrStdout(), results[key])
+					fmt.Fprintln(cmd.OutOrStdout(), formatValue(results[key]))
 				}
 			} else {
 				for _, key := range orderedKeys {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", key, results[key])
+					fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", key, formatValue(results[key]))
 				}
 			}
 
