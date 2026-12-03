@@ -48,7 +48,7 @@ func TestYAMLGetScalarSpellings(t *testing.T) {
 		{name: "octal", spelling: "0777", toon: `"0777"`, json: `"0777"`, plain: "0777"},
 		{name: "exponent", spelling: "1e3", toon: "1e3", json: "1e3", plain: "1e3"},
 		{name: "above two to fifty three", spelling: "9007199254740993", toon: `"9007199254740993"`, json: "9007199254740993", plain: "9007199254740993"},
-		{name: "unsigned integer above signed maximum", spelling: "18446744073751615", toon: `"18446744073751615"`, json: "18446744073751615", plain: "18446744073751615"},
+		{name: "unsigned integer above signed maximum", spelling: "18446744073709551615", toon: `"18446744073709551615"`, json: "18446744073709551615", plain: "18446744073709551615"},
 		{name: "YAML yes", spelling: "yes", toon: "yes", json: `"yes"`, plain: "yes"},
 		{name: "YAML no", spelling: "no", toon: "no", json: `"no"`, plain: "no"},
 		{name: "null tilde", spelling: "~", toon: "null", json: "null", plain: ""},
@@ -200,6 +200,7 @@ func TestYAMLGetExplicitTags(t *testing.T) {
 		{name: "integer", spelling: `!!int "123"`, want: "123"},
 		{name: "boolean", spelling: `!!bool "true"`, want: "true"},
 		{name: "null", spelling: `!!null ""`, want: "null"},
+		{name: "tagged mapping", spelling: "!!map {a: 1.0}", want: `{"a":1.0}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,4 +283,82 @@ func TestYAMLASTValueRejectsInvalidReferences(t *testing.T) {
 func strconvQuote(value string) string {
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
+}
+
+// Defends TOON's key encoding: the scalar-number path must not bypass the
+// encoder and emit a key containing TOON punctuation as raw text.
+func TestYAMLGetTOONQuotesKeys(t *testing.T) {
+	for _, key := range []string{"a: b", "a, b"} {
+		t.Run(key, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), strconvQuote(key)+": 1.0\n")
+			cases := []struct {
+				name  string
+				flags []string
+				want  string
+			}{
+				{name: "TOON", want: "key: " + strconvQuote(key) + "\nvalue: 1.0\n"},
+				{name: "JSON", flags: []string{"--json"}, want: `{"key":` + strconvQuote(key) + `,"value":1.0}` + "\n"},
+				{name: "plain", flags: []string{"--plain"}, want: key + ": 1.0\n"},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					if got := runYAMLScalarCommand(t, append([]string{"yaml", "get", "--file", file, key}, tc.flags...)...); got != tc.want {
+						t.Errorf("output = %q, want %q", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends source spellings at every depth: TOON must not normalize nested
+// json.Number values through float64 while JSON retains their spelling.
+func TestYAMLGetTOONNestedNumberSpellings(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "x:\n  a: 1.0\n  b: [1.0, 2.0]\n")
+	got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "x")
+	want := "key: x\nvalue:\n  a: 1.0\n  b[2]: 1.0,2.0\n"
+	if got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// Defends tag application without re-decoding the subtree: a tagged literal
+// keeps its chomping and a tagged mapping keeps its nested number spellings.
+func TestYAMLGetTaggedBlockAndMappingTOON(t *testing.T) {
+	t.Run("block", func(t *testing.T) {
+		file := createTestYAML(t, t.TempDir(), "value: !!str |\n  hi\n")
+		if got, want := runYAMLScalar(t, file, "--json"), `{"key":"value","value":"hi\n"}`+"\n"; got != want {
+			t.Errorf("output = %q, want %q", got, want)
+		}
+	})
+	t.Run("mapping", func(t *testing.T) {
+		file := createTestYAML(t, t.TempDir(), "value: !!map {a: 1.0}\n")
+		if got, want := runYAMLScalar(t, file), "key: value\nvalue:\n  a: 1.0\n"; got != want {
+			t.Errorf("output = %q, want %q", got, want)
+		}
+	})
+}
+
+// Defends the remaining conversion error guards, including a tag whose scalar
+// cannot have the requested type and aliases that fail inside nested values.
+func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "invalid tagged integer", content: "value: !!int \"nope\"\n"},
+		{name: "merge alias error", content: "derived:\n  <<: *missing\n"},
+		{name: "sequence alias error", content: "value: [*missing]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := yamlASTValue(file.Docs[0]); err == nil {
+				t.Error("invalid nested value returned no error")
+			}
+		})
+	}
 }
