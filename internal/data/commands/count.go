@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	countMode      string
+	countMode      countModeValue
 	countPath      string
 	countRecursive bool
 	countPattern   string
@@ -68,6 +68,10 @@ Modes (use --mode or legacy flags):
   --mode lines       or  --lines       - Count lines in files
   --mode files       or  --files       - Count files matching pattern
 
+One mode per run: naming the same mode twice is fine, two different modes
+are a usage error. --pattern is read in files mode only and --style in
+checkboxes mode only; either one passed in another mode is a usage error.
+
 Output fields (TOON and --json):
   count      the total
   checked, unchecked, partial, percent   checkboxes mode only
@@ -78,10 +82,12 @@ Examples:
   llm-data count --mode checkboxes --path PLAN.md
   llm-data count --mode lines --path src -r
   llm-data count --mode files --path src --pattern "*.go" -r`,
+		Args: noPositionalArgs("Pass the file or directory to count as --path <path>"),
 		RunE: runCount,
 	}
+	countMode = countModeValue{}
 	cmd.Flags().StringVar(&countPath, "path", "", "Path to count in (required)")
-	cmd.Flags().StringVar(&countMode, "mode", "", "Count mode: checkboxes, lines, files")
+	cmd.Flags().Var(&countMode, "mode", "Count mode: checkboxes, lines, files")
 	cmd.Flags().BoolVarP(&countRecursive, "recursive", "r", false, "Recursive search")
 	cmd.Flags().StringVar(&countPattern, "pattern", "", "Glob pattern for files mode")
 	cmd.Flags().StringVar(&countStyle, "style", "all", "Checkbox style: all, list, heading, table")
@@ -110,33 +116,26 @@ func runCount(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Handle legacy flags
-	mode := countMode
-	if mode == "" {
-		if countCheckboxes {
-			mode = "checkboxes"
-		} else if countLines {
-			mode = "lines"
-		} else if countFiles {
-			mode = "files"
-		}
-	}
-
-	if mode == "" {
-		return &usageHelpError{
-			err:  &output.UsageError{Msg: "missing --mode: pass --mode checkboxes, lines or files (or --checkboxes, --lines, --files)"},
-			help: []string{"Pass --mode checkboxes, lines or files"},
-		}
-	}
-	switch mode {
-	case "checkboxes", "lines", "files":
-	default:
-		return invalidFlagValue("mode", mode, "checkboxes, lines or files")
+	mode, err := countSelectedMode()
+	if err != nil {
+		return err
 	}
 	switch countStyle {
 	case "", "all", "list", "heading", "table":
 	default:
 		return invalidFlagValue("style", countStyle, "all, list, heading or table")
+	}
+	if countPattern != "" && mode != "files" {
+		return &usageHelpError{
+			err:  &output.UsageError{Msg: fmt.Sprintf("--pattern applies to files mode only, not %s: it would be ignored", mode)},
+			help: []string{"Drop --pattern, or pass --mode files to count the files it matches"},
+		}
+	}
+	if cmd.Flags().Changed("style") && mode != "checkboxes" {
+		return &usageHelpError{
+			err:  &output.UsageError{Msg: fmt.Sprintf("--style applies to checkboxes mode only, not %s: it would be ignored", mode)},
+			help: []string{"Drop --style, or pass --mode checkboxes to count that style of checkbox"},
+		}
 	}
 
 	switch mode {
@@ -146,6 +145,89 @@ func runCount(cmd *cobra.Command, args []string) error {
 		return runCountLines(cmd, target, info)
 	default: // "files"; the mode was validated above
 		return runCountFiles(cmd, target, info)
+	}
+}
+
+// countModeValue is --mode. It keeps every value given, where StringVar
+// keeps only the last: `--mode lines --mode files` counted files and dropped
+// lines without a word.
+type countModeValue []string
+
+func (v *countModeValue) String() string {
+	if len(*v) == 0 {
+		return ""
+	}
+	return (*v)[len(*v)-1]
+}
+
+func (v *countModeValue) Set(s string) error {
+	*v = append(*v, s)
+	return nil
+}
+
+func (v *countModeValue) Type() string { return "string" }
+
+// countSelectedMode is the one mode --mode and the legacy --checkboxes,
+// --lines and --files select between them. The same mode named twice is one
+// mode; two different modes are a usage error naming the flags that chose
+// them, since count runs one and used to drop the rest silently.
+func countSelectedMode() (string, error) {
+	var flags, modes []string
+	pick := func(flag, mode string) {
+		flags = append(flags, flag)
+		for _, m := range modes {
+			if m == mode {
+				return
+			}
+		}
+		modes = append(modes, mode)
+	}
+	for _, m := range countMode {
+		switch m {
+		case "checkboxes", "lines", "files":
+		default:
+			return "", invalidFlagValue("mode", m, "checkboxes, lines or files")
+		}
+		pick("--mode "+m, m)
+	}
+	for _, legacy := range []struct {
+		set  bool
+		mode string
+	}{{countCheckboxes, "checkboxes"}, {countLines, "lines"}, {countFiles, "files"}} {
+		if legacy.set {
+			pick("--"+legacy.mode, legacy.mode)
+		}
+	}
+
+	switch len(modes) {
+	case 0:
+		return "", &usageHelpError{
+			err:  &output.UsageError{Msg: "missing --mode: pass --mode checkboxes, lines or files (or --checkboxes, --lines, --files)"},
+			help: []string{"Pass --mode checkboxes, lines or files"},
+		}
+	case 1:
+		return modes[0], nil
+	}
+	return "", &usageHelpError{
+		err:  &output.UsageError{Msg: fmt.Sprintf("conflicting modes: %s select %s; count runs one mode at a time", strings.Join(flags, ", "), strings.Join(modes, " and "))},
+		help: []string{"Pass one --mode: checkboxes, lines or files"},
+	}
+}
+
+// noPositionalArgs refuses a positional argument for a command that reads
+// its input from flags. cobra.NoArgs says only `unknown command "stray"`;
+// this names the word and, in help, the flag that takes it. Before it,
+// `highest stray` described the working directory and `count stray --lines`
+// counted as if the word were not there, both exiting 0.
+func noPositionalArgs(help string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return nil
+		}
+		return &usageHelpError{
+			err:  &output.UsageError{Msg: fmt.Sprintf("%s takes no positional arguments, got %q", cmd.Name(), strings.Join(args, " "))},
+			help: []string{help},
+		}
 	}
 }
 

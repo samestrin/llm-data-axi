@@ -78,6 +78,7 @@ Examples:
   llm-data highest --path .planning/sprints/active --type dir
   llm-data highest --path .planning/plans/active/115.0-feature/user-stories
   llm-data highest --path .planning/plans/active/115.0-feature/acceptance-criteria --prefix "01-"`,
+		Args: noPositionalArgs("Pass the directory to search as --path <dir>, or several as --paths <dir>,<dir>"),
 		RunE: runHighest,
 	}
 	cmd.Flags().StringVar(&highestPath, "path", ".", "Directory to search in")

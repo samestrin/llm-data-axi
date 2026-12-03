@@ -213,11 +213,17 @@ func NewRootCmd() *cobra.Command {
 // every command under c. cobra's validators ("accepts 2 arg(s), received 1")
 // return untyped errors, which exited 1 as if the command had run and failed,
 // while a missing required flag exited 2. Wrapping the validator types them
-// all at once, instead of matching each wording in ExitCodeFor.
+// all at once, instead of matching each wording in ExitCodeFor. A validator
+// that already returns a usage error, such as noPositionalArgs with its help
+// list, is passed through as is.
 func argErrorsAreUsage(c *cobra.Command) {
 	if validate := c.Args; validate != nil {
 		c.Args = func(cmd *cobra.Command, args []string) error {
-			if err := validate(cmd, args); err != nil {
+			err := validate(cmd, args)
+			if err != nil && output.ExitCodeFor(err) == 2 {
+				return err
+			}
+			if err != nil {
 				return &output.UsageError{Msg: err.Error()}
 			}
 			return nil
