@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
 	"github.com/goccy/go-yaml/parser"
+	"github.com/goccy/go-yaml/token"
 	"github.com/gofrs/flock"
 	"github.com/samestrin/llm-data-axi/v2/pkg/output"
 	"github.com/spf13/cobra"
@@ -110,23 +112,317 @@ func validateKeyPath(key string) error {
 	return nil
 }
 
-// readYAMLAsMap reads a YAML file and returns it as a nested map
+// readYAMLAsMap reads a YAML file and returns it as a nested map. Scalar
+// values come from the source token rather than YAML's typed decode so get
+// can report the spelling that is actually in the file.
 func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
 
-	var data map[string]interface{}
-	if err := yaml.Unmarshal(content, &data); err != nil {
+	file, err := parser.ParseBytes(content, 0)
+	if err != nil {
 		return nil, fmt.Errorf("invalid YAML: %w", err)
 	}
-
-	if data == nil {
-		data = make(map[string]interface{})
+	if len(file.Docs) == 0 || file.Docs[0].Body == nil {
+		return make(map[string]interface{}), nil
 	}
 
+	value, err := yamlASTValue(file.Docs[0].Body)
+	if err != nil {
+		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	if value == nil {
+		return make(map[string]interface{}), nil
+	}
+	data, ok := value.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid YAML: document root is not a mapping")
+	}
 	return data, nil
+}
+
+// yamlASTValue retains untagged scalar source tokens in maps and sequences.
+// JSON numbers become json.Number (whose marshaler keeps their exact spelling),
+// while YAML-only numeric forms and other plain scalars become strings.
+func yamlASTValue(node ast.Node) (interface{}, error) {
+	return yamlASTValueWithAnchors(node, make(map[string]ast.Node))
+}
+
+func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interface{}, error) {
+	switch n := node.(type) {
+	case *ast.DocumentNode:
+		return yamlASTValueWithAnchors(n.Body, anchors)
+	case *ast.MappingNode:
+		result := make(map[string]interface{}, len(n.Values))
+		var merges []ast.Node
+		for _, entry := range n.Values {
+			if entry.Key.IsMergeKey() {
+				merges = append(merges, entry.Value)
+				continue
+			}
+			key := entry.Key.String()
+			if scalar, ok := entry.Key.(*ast.StringNode); ok {
+				key = fmt.Sprint(scalar.GetValue())
+			}
+			value, err := yamlASTValueWithAnchors(entry.Value, anchors)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = value
+		}
+		for _, merge := range merges {
+			value, err := yamlASTValueWithAnchors(merge, anchors)
+			if err != nil {
+				return nil, err
+			}
+			if err := yamlMergeMapping(result, value); err != nil {
+				return nil, err
+			}
+		}
+		return result, nil
+	case *ast.SequenceNode:
+		result := make([]interface{}, len(n.Values))
+		for i, item := range n.Values {
+			value, err := yamlASTValueWithAnchors(item, anchors)
+			if err != nil {
+				return nil, err
+			}
+			result[i] = value
+		}
+		return result, nil
+	case *ast.AnchorNode:
+		anchors[n.Name.GetToken().Value] = n.Value
+		return yamlASTValueWithAnchors(n.Value, anchors)
+	case *ast.AliasNode:
+		name := n.Value.GetToken().Value
+		value := anchors[name]
+		if value == nil {
+			return nil, fmt.Errorf("cannot find anchor by alias name %s", name)
+		}
+		return yamlASTValueWithAnchors(value, anchors)
+	case *ast.TagNode:
+		value, err := yamlASTValueWithAnchors(n.Value, anchors)
+		if err != nil {
+			return nil, err
+		}
+		return yamlApplyTag(n.Start.Value, n, value)
+	case *ast.LiteralNode:
+		return n.Value.GetValue(), nil
+	case ast.ScalarNode:
+		return yamlScalarValue(n), nil
+	default:
+		return nil, fmt.Errorf("unsupported YAML node %T", node)
+	}
+}
+
+func yamlMergeMapping(result map[string]interface{}, value interface{}) error {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, merged := range v {
+			if _, exists := result[key]; !exists {
+				result[key] = merged
+			}
+		}
+		return nil
+	case []interface{}:
+		for _, item := range v {
+			if err := yamlMergeMapping(result, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("YAML merge value must be a mapping or sequence of mappings, got %T", value)
+	}
+}
+
+func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}, error) {
+	switch tag {
+	case "!!map":
+		if _, ok := value.(map[string]interface{}); !ok {
+			return nil, fmt.Errorf("YAML !!map value is not a mapping")
+		}
+		return value, nil
+	case "!!seq":
+		if _, ok := value.([]interface{}); !ok {
+			return nil, fmt.Errorf("YAML !!seq value is not a sequence")
+		}
+		return value, nil
+	case "!!str":
+		if literal, ok := node.Value.(*ast.LiteralNode); ok {
+			return literal.Value.GetValue(), nil
+		}
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!str value is not a scalar")
+		}
+		return text, nil
+	case "!!int":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!int value is not a scalar")
+		}
+		var signed int64
+		if err := yaml.Unmarshal([]byte(text), &signed); err == nil {
+			return signed, nil
+		}
+		var unsigned uint64
+		if err := yaml.Unmarshal([]byte(text), &unsigned); err == nil {
+			return unsigned, nil
+		}
+		return nil, fmt.Errorf("invalid !!int value %s", node.Value.String())
+	case "!!bool":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!bool value is not a scalar")
+		}
+		var boolean bool
+		if err := yaml.Unmarshal([]byte(text), &boolean); err != nil {
+			return nil, fmt.Errorf("invalid !!bool value %s: %w", node.Value.String(), err)
+		}
+		return boolean, nil
+	case "!!null":
+		text, ok := yamlTagScalarText(node.Value)
+		if !ok {
+			return nil, fmt.Errorf("YAML !!null value is not a scalar")
+		}
+		var null interface{}
+		if err := yaml.Unmarshal([]byte(text), &null); err != nil || null != nil {
+			return nil, fmt.Errorf("invalid !!null value %s", node.Value.String())
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unsupported YAML tag %s", tag)
+	}
+}
+
+func yamlTagScalarText(node ast.Node) (string, bool) {
+	switch n := node.(type) {
+	case *ast.StringNode:
+		if n.GetToken().Type == token.SingleQuoteType || n.GetToken().Type == token.DoubleQuoteType {
+			return fmt.Sprint(n.GetValue()), true
+		}
+		return n.GetToken().Value, true
+	case ast.ScalarNode:
+		return n.GetToken().Value, true
+	default:
+		return "", false
+	}
+}
+
+type yamlTOONNumberReplacement struct {
+	quoted string
+	raw    string
+}
+
+// encodeYAMLTOON uses the TOON encoder for all structure and quoting. Its JSON
+// projection normalizes json.Number through float64, so numbers whose source
+// spelling must survive are carried through as unique quoted placeholders and
+// restored after encoding. Placeholders are checked against keys and strings.
+func encodeYAMLTOON(w io.Writer, key string, value interface{}) error {
+	input := map[string]interface{}{"key": key, "value": value}
+	prefix := "llm-data-yaml-number"
+	for yamlTOONHasStringPrefix(input, prefix) {
+		prefix = "_" + prefix
+	}
+	var replacements []yamlTOONNumberReplacement
+	projected := yamlTOONProjectNumbers(input, prefix, &replacements)
+	var encoded bytes.Buffer
+	if err := output.EncodeAXI(&encoded, projected); err != nil {
+		return err
+	}
+	result := encoded.Bytes()
+	for _, replacement := range replacements {
+		result = bytes.ReplaceAll(result, []byte(replacement.quoted), []byte(replacement.raw))
+	}
+	_, err := w.Write(result)
+	return err
+}
+
+func yamlTOONHasStringPrefix(value interface{}, prefix string) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, prefix)
+	case map[string]interface{}:
+		for key, item := range v {
+			if strings.Contains(key, prefix) || yamlTOONHasStringPrefix(item, prefix) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if yamlTOONHasStringPrefix(item, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func yamlTOONProjectNumbers(value interface{}, prefix string, replacements *[]yamlTOONNumberReplacement) interface{} {
+	switch v := value.(type) {
+	case json.Number:
+		raw := v.String()
+		if !yamlTOONNumberCanStayBare(raw) {
+			return v
+		}
+		placeholder := fmt.Sprintf("%s:%d", prefix, len(*replacements))
+		*replacements = append(*replacements, yamlTOONNumberReplacement{quoted: strconv.Quote(placeholder), raw: raw})
+		return placeholder
+	case map[string]interface{}:
+		result := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			result[key] = yamlTOONProjectNumbers(item, prefix, replacements)
+		}
+		return result
+	case []interface{}:
+		result := make([]interface{}, len(v))
+		for i, item := range v {
+			result[i] = yamlTOONProjectNumbers(item, prefix, replacements)
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+// yamlTOONNumberCanStayBare reports whether go-axi would preserve all the
+// digits of an integer. Its documented TOON representation beyond 2^53 is a
+// quoted string, which yaml get must keep.
+func yamlTOONNumberCanStayBare(raw string) bool {
+	if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return i <= 1<<53 && i >= -(1<<53)
+	}
+	if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		return u <= 1<<53
+	}
+	return true
+}
+
+func yamlScalarValue(node ast.ScalarNode) interface{} {
+	switch node.(type) {
+	case *ast.NullNode:
+		return nil
+	case *ast.BoolNode, *ast.InfinityNode, *ast.NanNode:
+		// Booleans and non-finite floats retain their types. In particular,
+		// Inf and NaN must still make --json fail rather than silently turn
+		// into strings that a caller would read as successful data.
+		return node.GetValue()
+	case *ast.StringNode:
+		// Quoted strings stay strings even when their contents are numeric.
+		if node.GetToken().Type == token.SingleQuoteType || node.GetToken().Type == token.DoubleQuoteType {
+			return node.GetValue()
+		}
+	}
+
+	raw := node.GetToken().Value
+	var number json.Number
+	if err := json.Unmarshal([]byte(raw), &number); err == nil {
+		return number
+	}
+	return raw
 }
 
 // writeYAMLFile writes data to a YAML file atomically (temp file + rename)

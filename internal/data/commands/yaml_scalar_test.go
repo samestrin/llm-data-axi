@@ -1,0 +1,424 @@
+package commands
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
+)
+
+// runYAMLScalar drives yaml get through the real root so TOON, --json and
+// --plain take the same flag-publication path as the CLI.
+func runYAMLScalar(t *testing.T, file string, flags ...string) string {
+	t.Helper()
+	return runYAMLScalarCommand(t, append([]string{"yaml", "get", "--file", file, "value"}, flags...)...)
+}
+
+func runYAMLScalarCommand(t *testing.T, args ...string) string {
+	t.Helper()
+	restoreOutputMode(t)
+	root := NewRootCmd()
+	root.SetArgs(args)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out.String())
+	}
+	return out.String()
+}
+
+// Defends epic 26's source-spelling contract: typed YAML decoding used to
+// print 1.0 as 1, 0x1F as 31, and 0777 as 511. Exact output assertions in all
+// three modes turn red if the read path returns the typed value again.
+func TestYAMLGetScalarSpellings(t *testing.T) {
+	cases := []struct {
+		name     string
+		spelling string
+		toon     string
+		json     string
+		plain    string
+	}{
+		{name: "decimal point", spelling: "1.0", toon: "1.0", json: "1.0", plain: "1.0"},
+		{name: "hexadecimal", spelling: "0x1F", toon: "0x1F", json: `"0x1F"`, plain: "0x1F"},
+		{name: "octal", spelling: "0777", toon: `"0777"`, json: `"0777"`, plain: "0777"},
+		{name: "exponent", spelling: "1e3", toon: "1e3", json: "1e3", plain: "1e3"},
+		{name: "above two to fifty three", spelling: "9007199254740993", toon: `"9007199254740993"`, json: "9007199254740993", plain: "9007199254740993"},
+		{name: "unsigned integer above signed maximum", spelling: "18446744073709551615", toon: `"18446744073709551615"`, json: "18446744073709551615", plain: "18446744073709551615"},
+		{name: "YAML yes", spelling: "yes", toon: "yes", json: `"yes"`, plain: "yes"},
+		{name: "YAML no", spelling: "no", toon: "no", json: `"no"`, plain: "no"},
+		{name: "null tilde", spelling: "~", toon: "null", json: "null", plain: ""},
+		{name: "JSON true", spelling: "true", toon: "true", json: "true", plain: "true"},
+		{name: "JSON false", spelling: "false", toon: "false", json: "false", plain: "false"},
+		{name: "JSON null", spelling: "null", toon: "null", json: "null", plain: ""},
+		{name: "quoted number", spelling: `"1.0"`, toon: `"1.0"`, json: `"1.0"`, plain: "1.0"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
+			modes := []struct {
+				name  string
+				flags []string
+				want  string
+			}{
+				{name: "TOON", want: "key: value\nvalue: " + tc.toon + "\n"},
+				{name: "JSON", flags: []string{"--json"}, want: `{"key":"value","value":` + tc.json + "}\n"},
+				{name: "plain", flags: []string{"--plain"}, want: "value: " + tc.plain + "\n"},
+			}
+			for _, mode := range modes {
+				t.Run(mode.name, func(t *testing.T) {
+					if got := runYAMLScalar(t, file, mode.flags...); got != mode.want {
+						t.Errorf("output = %q, want %q", got, mode.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends the discoverable half of the scalar contract: the command's own
+// help must explain why its output differs from a typed YAML decode.
+func TestYAMLGetHelpStatesScalarSpellingRule(t *testing.T) {
+	root := NewRootCmd()
+	root.SetArgs([]string{"yaml", "get", "--help"})
+	var out bytes.Buffer
+	root.SetOut(&out)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(out.String()), " ")
+	want := "Untagged scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings."
+	if !strings.Contains(help, want) {
+		t.Errorf("yaml get --help does not state the scalar spelling rule %q:\n%s", want, out.String())
+	}
+}
+
+// Defends block scalar content: LiteralNode satisfies ScalarNode, so treating
+// it as a plain token returns the | or > indicator instead of the text.
+func TestYAMLGetBlockScalarContent(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		toon    string
+		json    string
+		plain   string
+	}{
+		{
+			name:    "literal",
+			content: "value: |\n  line one\n  line two\n",
+			toon:    `"line one\nline two\n"`,
+			json:    `"line one\nline two\n"`,
+			plain:   "line one\nline two\n",
+		},
+		{
+			name:    "folded",
+			content: "value: >\n  line one\n  line two\n",
+			toon:    `"line one line two\n"`,
+			json:    `"line one line two\n"`,
+			plain:   "line one line two\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			modes := []struct {
+				name  string
+				flags []string
+				want  string
+			}{
+				{name: "TOON", want: "key: value\nvalue: " + tc.toon + "\n"},
+				{name: "JSON", flags: []string{"--json"}, want: `{"key":"value","value":` + tc.json + "}\n"},
+				{name: "plain", flags: []string{"--plain"}, want: "value: " + tc.plain + "\n"},
+			}
+			for _, mode := range modes {
+				t.Run(mode.name, func(t *testing.T) {
+					if got := runYAMLScalar(t, file, mode.flags...); got != mode.want {
+						t.Errorf("output = %q, want %q", got, mode.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends aliases and YAML merge keys against returning alias punctuation or
+// dropping merged values. Explicit keys win regardless of where the merge sits.
+func TestYAMLGetAliasesAndMergeKeys(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), `scalar: &s 0x1F
+base: &base
+  a: 1
+other: &other
+  a: 2
+  b: 4
+alias_use: *s
+mapping_alias: *base
+derived:
+  <<: *base
+  c: 3
+override:
+  a: 9
+  <<: *base
+sequence_merge:
+  <<: [*base, *other]
+`)
+	cases := []struct {
+		key  string
+		want string
+	}{
+		{key: "alias_use", want: `"0x1F"`},
+		{key: "mapping_alias", want: `{"a":1}`},
+		{key: "derived", want: `{"a":1,"c":3}`},
+		{key: "derived.a", want: "1"},
+		{key: "override.a", want: "9"},
+		{key: "sequence_merge", want: `{"a":1,"b":4}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, tc.key, "--json")
+			want := `{"key":` + strconvQuote(tc.key) + `,"value":` + tc.want + "}\n"
+			if got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Defends explicit YAML tags: unwrapping TagNode without applying it changes
+// the requested type, such as turning !!str 123 into a JSON number.
+func TestYAMLGetExplicitTags(t *testing.T) {
+	cases := []struct {
+		name     string
+		spelling string
+		want     string
+	}{
+		{name: "string", spelling: "!!str 123", want: `"123"`},
+		{name: "integer", spelling: `!!int "123"`, want: "123"},
+		{name: "plain integer", spelling: "!!int 123", want: "123"},
+		{name: "unsigned integer", spelling: `!!int "18446744073709551615"`, want: "18446744073709551615"},
+		{name: "sequence", spelling: "!!seq [1.0]", want: "[1.0]"},
+		{name: "boolean", spelling: `!!bool "true"`, want: "true"},
+		{name: "null", spelling: `!!null ""`, want: "null"},
+		{name: "tagged mapping", spelling: "!!map {a: 1.0}", want: `{"a":1.0}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
+			got := runYAMLScalar(t, file, "--json")
+			want := `{"key":"value","value":` + tc.want + "}\n"
+			if got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Defends source spellings inside sequences and in the other consumers of the
+// shared reader, whose dry-run previews and multiget results must not diverge.
+func TestYAMLSharedReaderConsumers(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "value: 0x1F\nvalues: [0x1F, \"1.0\"]\n")
+	if got, want := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "values", "--json"), `{"key":"values","value":["0x1F","1.0"]}`+"\n"; got != want {
+		t.Errorf("sequence output = %q, want %q", got, want)
+	}
+	if got, want := runYAMLScalarCommand(t, "yaml", "multiget", "--file", file, "value", "--json"), `{"value":"0x1F"}`+"\n"; got != want {
+		t.Errorf("multiget output = %q, want %q", got, want)
+	}
+	dryRun := runYAMLScalarCommand(t, "yaml", "set", "--file", file, "value", "2", "--dry-run", "--json")
+	var preview struct {
+		Changes []struct {
+			OldValue interface{} `json:"old_value"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(dryRun), &preview); err != nil {
+		t.Fatalf("dry-run output is not JSON: %v\n%s", err, dryRun)
+	}
+	if len(preview.Changes) != 1 || preview.Changes[0].OldValue != "0x1F" {
+		t.Errorf("dry-run old value = %#v, want 0x1F", preview.Changes)
+	}
+}
+
+// Defends the AST conversion guards themselves: document unwrapping must keep
+// working and an unsupported node must fail loudly instead of returning nil.
+func TestYAMLASTValueDocumentAndUnsupportedNode(t *testing.T) {
+	file, err := parser.ParseBytes([]byte("value: 0x1F\n"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := yamlASTValue(file.Docs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]interface{}{"value": "0x1F"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("document value = %#v, want %#v", got, want)
+	}
+	if _, err := yamlASTValue(&ast.CommentGroupNode{}); err == nil {
+		t.Error("unsupported node returned no error")
+	}
+}
+
+func TestYAMLASTValueRejectsInvalidReferences(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "unknown alias", content: "value: *missing\n"},
+		{name: "scalar merge", content: "derived:\n  <<: 1\n"},
+		{name: "scalar in merge sequence", content: "derived:\n  <<: [1]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := yamlASTValue(file.Docs[0]); err == nil {
+				t.Error("invalid reference returned no error")
+			}
+		})
+	}
+}
+
+func strconvQuote(value string) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
+}
+
+// Defends TOON's key encoding: the scalar-number path must not bypass the
+// encoder and emit a key containing TOON punctuation as raw text.
+func TestYAMLGetTOONQuotesKeys(t *testing.T) {
+	for _, key := range []string{"a: b", "a, b"} {
+		t.Run(key, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), strconvQuote(key)+": 1.0\n")
+			cases := []struct {
+				name  string
+				flags []string
+				want  string
+			}{
+				{name: "TOON", want: "key: " + strconvQuote(key) + "\nvalue: 1.0\n"},
+				{name: "JSON", flags: []string{"--json"}, want: `{"key":` + strconvQuote(key) + `,"value":1.0}` + "\n"},
+				{name: "plain", flags: []string{"--plain"}, want: key + ": 1.0\n"},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					if got := runYAMLScalarCommand(t, append([]string{"yaml", "get", "--file", file, key}, tc.flags...)...); got != tc.want {
+						t.Errorf("output = %q, want %q", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends source spellings at every depth: TOON must not normalize nested
+// json.Number values through float64 while JSON retains their spelling.
+func TestYAMLGetTOONNestedNumberSpellings(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "x:\n  a: 1.0\n  b: [1.0, 2.0]\n")
+	got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "x")
+	want := "key: x\nvalue:\n  a: 1.0\n  b[2]: 1.0,2.0\n"
+	if got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+// Defends tag application without re-decoding the subtree: a tagged literal
+// keeps its chomping and a tagged mapping keeps its nested number spellings.
+func TestYAMLGetTaggedBlockAndMappingTOON(t *testing.T) {
+	t.Run("block", func(t *testing.T) {
+		file := createTestYAML(t, t.TempDir(), "value: !!str |\n  hi\n")
+		if got, want := runYAMLScalar(t, file, "--json"), `{"key":"value","value":"hi\n"}`+"\n"; got != want {
+			t.Errorf("output = %q, want %q", got, want)
+		}
+	})
+	t.Run("mapping", func(t *testing.T) {
+		file := createTestYAML(t, t.TempDir(), "value: !!map {a: 1.0}\n")
+		if got, want := runYAMLScalar(t, file), "key: value\nvalue:\n  a: 1.0\n"; got != want {
+			t.Errorf("output = %q, want %q", got, want)
+		}
+	})
+}
+
+// Defends the remaining conversion error guards, including a tag whose scalar
+// cannot have the requested type and aliases that fail inside nested values.
+func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{name: "invalid tagged integer", content: "value: !!int \"nope\"\n"},
+		{name: "invalid tagged boolean", content: "value: !!bool \"nope\"\n"},
+		{name: "invalid tagged null", content: "value: !!null \"nope\"\n"},
+		{name: "unsupported tag", content: "value: !!float 1.0\n"},
+		{name: "merge alias error", content: "derived:\n  <<: *missing\n"},
+		{name: "sequence alias error", content: "value: [*missing]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := yamlASTValue(file.Docs[0]); err == nil {
+				t.Error("invalid nested value returned no error")
+			}
+		})
+	}
+}
+
+// Defends raw-number placeholders against collisions with user data in every
+// container shape. A collision must change the prefix, never the user's text.
+func TestYAMLGetTOONNumberPlaceholderCollisions(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "string value",
+			content: "value: \"llm-data-yaml-number:0\"\nn: 1.0\n",
+			want:    "key: value\nvalue: \"llm-data-yaml-number:0\"\n",
+		},
+		{
+			name:    "mapping key",
+			content: "value:\n  \"llm-data-yaml-number:key\": 1.0\n",
+			want:    "key: value\nvalue:\n  \"llm-data-yaml-number:key\": 1.0\n",
+		},
+		{
+			name:    "sequence value",
+			content: "value: [\"llm-data-yaml-number:0\", 1.0]\n",
+			want:    "key: value\nvalue[2]: \"llm-data-yaml-number:0\",1.0\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			if got := runYAMLScalar(t, file); got != tc.want {
+				t.Errorf("output = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Defends tag shape guards that the parser can reject before yamlASTValue sees
+// them. Direct conversion tests ensure those guards cannot silently return a
+// successfully zero value if an AST is constructed differently.
+func TestYAMLApplyTagRejectsWrongShapes(t *testing.T) {
+	for _, tag := range []string{"!!str", "!!int", "!!bool", "!!null"} {
+		t.Run(tag, func(t *testing.T) {
+			node := &ast.TagNode{Value: &ast.MappingNode{}}
+			if _, err := yamlApplyTag(tag, node, map[string]interface{}{}); err == nil {
+				t.Error("non-scalar tag value returned no error")
+			}
+		})
+	}
+	if _, err := yamlApplyTag("!!map", &ast.TagNode{}, []interface{}{}); err == nil {
+		t.Error("!!map accepted a sequence")
+	}
+	if _, err := yamlApplyTag("!!seq", &ast.TagNode{}, map[string]interface{}{}); err == nil {
+		t.Error("!!seq accepted a mapping")
+	}
+}
