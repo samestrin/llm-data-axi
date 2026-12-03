@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **`count` and `highest` refuse an argument or flag they would ignore.** A positional argument such as `highest stray` or `count stray --lines` is now a usage error (exit 2) naming the word, with a help entry pointing at `--path`, instead of searching the working directory or counting as if the word were absent. `count` given two different modes (`--lines --checkboxes`, `--mode lines --files`, or `--mode lines --mode files`) now refuses and names the flags, instead of running one mode and dropping the rest; the same mode named twice still runs. `--pattern` outside files mode and `--style` outside checkboxes mode are refused naming the flag and its mode, instead of being ignored.
+- **The MCP `count` tool sends `pattern` only in files mode.** The handler forwarded `--pattern` on every `count` call, so a `pattern` sent with `lines` or `checkboxes` mode met the CLI's refusal of `--pattern` outside files mode and the call came back as a usage error. The server now drops the pattern outside files mode, so the call runs the mode it asked for; in files mode `--pattern` is still sent.
 
 ## [2.1.0] - 2026-12-03
 
