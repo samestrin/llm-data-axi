@@ -12,22 +12,22 @@ import (
 // dropped key has to be able to find the fix in the changelog, and the entry has
 // to name the command and both keys, or the note cannot be matched to the
 // behaviour change in git_context.go (which dropped omitempty on both fields).
-func TestChangelogUnreleasedNamesGitContextEmptyLists(t *testing.T) {
+func TestChangelogLatestReleaseNamesGitContextEmptyLists(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRootDir, "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	unreleased, ok := unreleasedSection(string(data))
+	release, ok := latestReleaseSection(string(data))
 	if !ok {
-		t.Fatal("CHANGELOG.md has no `## [Unreleased]` section")
+		t.Fatal("CHANGELOG.md has no dated release section")
 	}
 
 	// Any other unreleased entry may name git-context for a different change, so
 	// one entry naming the command but not both keys is not a failure by itself.
 	// The test fails only when no entry says all three.
 	var namedCommand []string
-	for _, line := range strings.Split(unreleased, "\n") {
+	for _, line := range strings.Split(release, "\n") {
 		if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "`git-context`") {
 			continue
 		}
@@ -38,30 +38,26 @@ func TestChangelogUnreleasedNamesGitContextEmptyLists(t *testing.T) {
 	}
 
 	if len(namedCommand) > 0 {
-		t.Fatalf("no Unreleased `git-context` entry names both `commits` and `remotes`; entries naming the command:\n%s",
+		t.Fatalf("no latest-release `git-context` entry names both `commits` and `remotes`; entries naming the command:\n%s",
 			strings.Join(namedCommand, "\n"))
 	}
-	t.Fatal("no Unreleased entry names `git-context`, so the empty-list fix is undocumented")
+	t.Fatal("no latest-release entry names `git-context`, so the empty-list fix is undocumented")
 }
 
-// unreleasedSection returns the body of the `## [Unreleased]` heading, up to the
-// next release heading. It fails closed: a changelog without that heading
-// returns false rather than silently searching the whole file, so a released
-// entry can never satisfy a test about the next release.
-func unreleasedSection(changelog string) (string, bool) {
+// latestReleaseSection returns the body of the newest dated release heading,
+// up to the next heading. It fails closed when there is no dated release. This
+// keeps the documentation guard live after release prep renames [Unreleased].
+func latestReleaseSection(changelog string) (string, bool) {
 	lines := strings.Split(changelog, "\n")
-	start := -1
 	for i, line := range lines {
-		if strings.HasPrefix(line, "## [Unreleased]") {
-			start = i + 1
+		if !strings.HasPrefix(line, "## [") || strings.HasPrefix(line, "## [Unreleased]") {
 			continue
 		}
-		if start >= 0 && strings.HasPrefix(line, "## ") {
-			return strings.Join(lines[start:i], "\n"), true
+		end := i + 1
+		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
+			end++
 		}
+		return strings.Join(lines[i+1:end], "\n"), true
 	}
-	if start < 0 {
-		return "", false
-	}
-	return strings.Join(lines[start:], "\n"), true
+	return "", false
 }
