@@ -15,6 +15,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
 	"github.com/goccy/go-yaml/parser"
+	"github.com/goccy/go-yaml/token"
 	"github.com/gofrs/flock"
 	"github.com/samestrin/llm-data-axi/v2/pkg/output"
 	"github.com/spf13/cobra"
@@ -110,23 +111,114 @@ func validateKeyPath(key string) error {
 	return nil
 }
 
-// readYAMLAsMap reads a YAML file and returns it as a nested map
+// readYAMLAsMap reads a YAML file and returns it as a nested map. Scalar
+// values come from the source token rather than YAML's typed decode so get
+// can report the spelling that is actually in the file.
 func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
 
-	var data map[string]interface{}
-	if err := yaml.Unmarshal(content, &data); err != nil {
+	file, err := parser.ParseBytes(content, 0)
+	if err != nil {
 		return nil, fmt.Errorf("invalid YAML: %w", err)
 	}
-
-	if data == nil {
-		data = make(map[string]interface{})
+	if len(file.Docs) == 0 || file.Docs[0].Body == nil {
+		return make(map[string]interface{}), nil
 	}
 
+	value, err := yamlASTValue(file.Docs[0].Body)
+	if err != nil {
+		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	if value == nil {
+		return make(map[string]interface{}), nil
+	}
+	data, ok := value.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid YAML: document root is not a mapping")
+	}
 	return data, nil
+}
+
+// yamlASTValue retains scalar source tokens in maps and sequences. JSON
+// numbers become json.Number (whose marshaler keeps their exact spelling),
+// while YAML-only numeric forms and other plain scalars become strings.
+func yamlASTValue(node ast.Node) (interface{}, error) {
+	switch n := node.(type) {
+	case *ast.DocumentNode:
+		return yamlASTValue(n.Body)
+	case *ast.MappingNode:
+		result := make(map[string]interface{}, len(n.Values))
+		for _, entry := range n.Values {
+			key := entry.Key.String()
+			if scalar, ok := entry.Key.(*ast.StringNode); ok {
+				key = fmt.Sprint(scalar.GetValue())
+			}
+			value, err := yamlASTValue(entry.Value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = value
+		}
+		return result, nil
+	case *ast.SequenceNode:
+		result := make([]interface{}, len(n.Values))
+		for i, item := range n.Values {
+			value, err := yamlASTValue(item)
+			if err != nil {
+				return nil, err
+			}
+			result[i] = value
+		}
+		return result, nil
+	case *ast.AnchorNode:
+		return yamlASTValue(n.Value)
+	case *ast.TagNode:
+		return yamlASTValue(n.Value)
+	case ast.ScalarNode:
+		return yamlScalarValue(n), nil
+	default:
+		return nil, fmt.Errorf("unsupported YAML node %T", node)
+	}
+}
+
+// yamlTOONNumberCanStayBare reports whether go-axi would preserve all the
+// digits of an integer. Its documented TOON representation beyond 2^53 is a
+// quoted string, which yaml get must keep.
+func yamlTOONNumberCanStayBare(raw string) bool {
+	if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return i <= 1<<53 && i >= -(1<<53)
+	}
+	if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		return u <= 1<<53
+	}
+	return true
+}
+
+func yamlScalarValue(node ast.ScalarNode) interface{} {
+	switch node.(type) {
+	case *ast.NullNode:
+		return nil
+	case *ast.BoolNode, *ast.InfinityNode, *ast.NanNode:
+		// Booleans and non-finite floats retain their types. In particular,
+		// Inf and NaN must still make --json fail rather than silently turn
+		// into strings that a caller would read as successful data.
+		return node.GetValue()
+	case *ast.StringNode:
+		// Quoted strings stay strings even when their contents are numeric.
+		if node.GetToken().Type == token.SingleQuoteType || node.GetToken().Type == token.DoubleQuoteType {
+			return node.GetValue()
+		}
+	}
+
+	raw := node.GetToken().Value
+	var number json.Number
+	if err := json.Unmarshal([]byte(raw), &number); err == nil {
+		return number
+	}
+	return raw
 }
 
 // writeYAMLFile writes data to a YAML file atomically (temp file + rename)

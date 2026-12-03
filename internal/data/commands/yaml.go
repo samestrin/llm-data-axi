@@ -62,6 +62,8 @@ Key Format:
   items[0]        - array index
   deeply.nested.value - deep nesting
 
+Scalars keep the spelling used in the file; YAML numbers JSON cannot represent (such as 0x1F and 0777) are returned as strings.
+
 Output Formats:
   default: TOON with key and value
   --plain: key: value
@@ -102,6 +104,13 @@ Examples:
 
 			// Format output
 			if GlobalAXIOutput {
+				// go-axi normalises json.Number through float64, which rewrites
+				// spellings such as 1.0 and 1e3. Encode those scalar tokens
+				// directly; large integers retain go-axi's quoted form.
+				if number, ok := value.(json.Number); ok && yamlTOONNumberCanStayBare(number.String()) {
+					_, err := fmt.Fprintf(cmd.OutOrStdout(), "key: %s\nvalue: %s\n", key, number.String())
+					return err
+				}
 				return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{"key": key, "value": value})
 			}
 			if jsonOutput {
