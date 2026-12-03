@@ -600,7 +600,12 @@ func tomlBracketDepth(line string, depth int, multiline string) (int, string) {
 			i++
 		case multiline != "":
 			if strings.HasPrefix(line[i:], multiline) {
+				// Up to two more quotes of the same kind are content
+				// before the closer, as in """x"""".
 				i += 2
+				for n := 0; n < 2 && i+1 < len(line) && line[i+1] == multiline[0]; n++ {
+					i++
+				}
 				multiline = ""
 			}
 		case quote == '"' && c == '\\':
