@@ -145,6 +145,27 @@ func TestBuildCountArgs(t *testing.T) {
 			},
 			want: []string{"count", "--mode", "lines", "--path", "file.txt"},
 		},
+		// The CLI refuses --pattern outside files mode (epic 27), so the
+		// handler must drop it there or an MCP call that sends pattern with
+		// another mode turns into an error.
+		{
+			name: "pattern dropped outside files mode",
+			args: map[string]interface{}{
+				"mode":    "lines",
+				"path":    "file.txt",
+				"pattern": "*.go",
+			},
+			want: []string{"count", "--mode", "lines", "--path", "file.txt", "--json", "--min"},
+		},
+		{
+			name: "pattern kept in files mode",
+			args: map[string]interface{}{
+				"mode":    "files",
+				"path":    "src",
+				"pattern": "*.go",
+			},
+			want: []string{"count", "--mode", "files", "--path", "src", "--pattern", "*.go", "--json", "--min"},
+		},
 	}
 
 	for _, tt := range tests {
