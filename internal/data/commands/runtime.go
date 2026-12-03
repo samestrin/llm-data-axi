@@ -37,6 +37,12 @@ type RuntimeResult struct {
 	Raw float64 `json:"raw,omitempty"` // raw value (when --raw)
 }
 
+// runtimeFormats are the --format values formatDuration knows. Anything else
+// used to fall through to human with exit 0.
+var runtimeFormats = map[string]bool{
+	"secs": true, "mins": true, "mins-secs": true, "hms": true, "human": true, "compact": true,
+}
+
 // newRuntimeCmd creates the runtime command
 func newRuntimeCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -66,6 +72,7 @@ Examples:
 
   # JSON output for programmatic use
   llm-data runtime --start 1735800000 --json`,
+		Args: cobra.NoArgs,
 		RunE: runRuntime,
 	}
 
@@ -91,9 +98,18 @@ func runRuntime(cmd *cobra.Command, args []string) error {
 		end = time.Now().Unix()
 	}
 
-	// Validate start time
+	if !runtimeFormats[runtimeFormat] {
+		return invalidFlagValue("format", runtimeFormat, "secs, mins, mins-secs, hms, human or compact")
+	}
 	if start <= 0 {
-		return fmt.Errorf("invalid start timestamp: %d", start)
+		return invalidFlagValue("start", start, "an epoch timestamp above 0")
+	}
+	if end < start {
+		msg := fmt.Sprintf("--end %d is before --start %d", end, start)
+		if !cmd.Flags().Changed("end") {
+			msg += " (--end defaults to now)"
+		}
+		return &output.UsageError{Msg: msg}
 	}
 
 	// Calculate elapsed seconds
