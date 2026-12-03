@@ -576,7 +576,8 @@ func buildDetectArgs(args map[string]interface{}) []string {
 
 func buildCountArgs(args map[string]interface{}) []string {
 	cmdArgs := []string{"count"}
-	if mode, ok := args["mode"].(string); ok {
+	mode, hasMode := args["mode"].(string)
+	if hasMode {
 		cmdArgs = append(cmdArgs, "--mode", mode)
 	}
 	if path, ok := args["path"].(string); ok {
@@ -585,7 +586,9 @@ func buildCountArgs(args map[string]interface{}) []string {
 	if getBool(args, "recursive") {
 		cmdArgs = append(cmdArgs, "--recursive")
 	}
-	if pattern, ok := args["pattern"].(string); ok {
+	// The CLI refuses --pattern outside files mode, so drop it there
+	// rather than turn an MCP call into an error.
+	if pattern, ok := args["pattern"].(string); ok && mode == "files" {
 		cmdArgs = append(cmdArgs, "--pattern", pattern)
 	}
 	if getBoolDefault(args, "json", true) {
