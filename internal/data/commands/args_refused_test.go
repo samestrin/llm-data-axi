@@ -167,7 +167,9 @@ func anyContains(entries []string, word string) bool {
 
 // acceptedCase is a call that must still succeed: same is a spelling whose
 // output it must match byte for byte in every format, and count the count
-// --json must report (for highest, how many numbered entries it saw).
+// --json must report (for highest, how many numbered entries it saw). same
+// must be a different spelling: a call compared against itself matches even
+// when the flag is ignored.
 type acceptedCase struct {
 	name  string
 	args  func(dir string) []string
@@ -179,7 +181,7 @@ var acceptedCases = []acceptedCase{
 	{"highest --path", func(d string) []string {
 		return []string{"highest", "--path", d}
 	}, func(d string) []string {
-		return []string{"highest", "--path", d}
+		return []string{"highest", "--paths", d}
 	}, 2},
 	{"highest --paths", func(d string) []string {
 		return []string{"highest", "--paths", d}
