@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **`yaml multiget` follows the same rule as `yaml get`.** `multiget` used to stringify every value from a typed decode, so `--json` gave `"1"` for `1.0`, `"31"` for `0x1F` and `""` for `~`, and TOON quoted every value. It now keeps each value's type and the file's source spelling exactly as `get` does: `--json` gives the number `1.0`, the strings `"0x1F"` and `"0777"`, and `null` for `~`. Even a plain integer such as `42` changes in `--json` and TOON, from the string `"42"` to the number `42`, and `--plain` and `--min` now show the file's spelling (`1.0`) instead of the typed decode's (`1`).
+
 ### Fixed
 
 - **`count` and `highest` refuse an argument or flag they would ignore.** A positional argument such as `highest stray` or `count stray --lines` is now a usage error (exit 2) naming the word, with a help entry pointing at `--path`, instead of searching the working directory or counting as if the word were absent. `count` given two different modes (`--lines --checkboxes`, `--mode lines --files`, or `--mode lines --mode files`) now refuses and names the flags, instead of running one mode and dropping the rest; the same mode named twice still runs. `--pattern` outside files mode and `--style` outside checkboxes mode are refused naming the flag and its mode, instead of being ignored.
@@ -14,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`runtime` refuses a stray argument.** A positional argument such as `runtime stray` is now a usage error (exit 2) naming the word, instead of being ignored.
 - **`runtime` refuses a `--start` of 0 or less.** It now exits 2 instead of 1, since it is a usage error, and names the value and what `--start` takes.
 - **`runtime` refuses an `--end` earlier than `--start`.** Including a `--start` in the future, with `--end` defaulting to now; the error names both, instead of printing a negative duration.
+- **`yaml get` reports a scalar the way the file spells it.** A plain scalar that is a valid JSON number keeps its spelling in TOON, `--json` and `--plain` (`1.0` stays `1.0`, `1e3` stays `1e3`); a YAML number JSON cannot represent comes back as the string of its spelling, so `--json` prints `"0x1F"` and `"0777"` instead of the converted `31` and `511`; quoted scalars stay strings, and `true`, `false` and `null` keep their types. Nothing is converted, so nothing is marked.
 
 ## [2.1.0] - 2026-12-03
 
