@@ -52,6 +52,39 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 	}
 }
 
+// Defends epic 30 T3: both epic 27 entries carry the "(epic 27)" marker, so a
+// reader can trace each one to the work that shipped it. Each entry is found
+// by its bold lead, so an entry that loses the marker or is renamed turns the
+// guard red instead of being skipped.
+func TestChangelogEpic27EntriesCarryMarker(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRootDir, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leads := []string{
+		"- **`count` and `highest` refuse an argument or flag they would ignore.**",
+		"- **The MCP `count` tool sends `pattern` only in files mode.**",
+	}
+	for _, lead := range leads {
+		found := false
+		for _, body := range changelogReleaseBodies(string(data)) {
+			for _, line := range strings.Split(body, "\n") {
+				if !strings.HasPrefix(line, lead) {
+					continue
+				}
+				found = true
+				if !strings.HasSuffix(strings.TrimRight(line, " "), "(epic 27)") {
+					t.Errorf("changelog entry %q does not end with (epic 27)", lead)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no changelog entry begins %q", lead)
+		}
+	}
+}
+
 // changelogSection is one "## [" release heading and its body, up to the next
 // "## " heading.
 type changelogSection struct {
