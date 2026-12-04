@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`runtime` refuses a stray argument.** A positional argument such as `runtime stray` is now a usage error (exit 2) naming the word, instead of being ignored.
 - **`runtime` refuses a `--start` of 0 or less.** It now exits 2 instead of 1, since it is a usage error, and names the value and what `--start` takes.
 - **`runtime` refuses an `--end` earlier than `--start`.** Including a `--start` in the future, with `--end` defaulting to now; the error names both, instead of printing a negative duration.
+- **`runtime` refuses a `--precision` outside 0 to 20.** `--precision -1` leaked a Go format verb into the output — `--start 1 --end 41` printed `%!-(float64=4e+01)1fs` — and `--precision 100` padded the duration with 100 trailing zeros, both with exit 0. It is now a usage error (exit 2) naming the value and the range, and `--help` and the MCP `precision` description name 0 to 20.
 - **`yaml get` reports a scalar the way the file spells it.** A plain scalar that is a valid JSON number keeps its spelling in TOON, `--json` and `--plain` (`1.0` stays `1.0`, `1e3` stays `1e3`); a YAML number JSON cannot represent comes back as the string of its spelling, so `--json` prints `"0x1F"` and `"0777"` instead of the converted `31` and `511`; quoted scalars stay strings, and `true`, `false` and `null` keep their types. Nothing is converted, so nothing is marked.
 
 ## [2.1.0] - 2026-12-03
