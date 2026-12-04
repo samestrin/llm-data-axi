@@ -715,3 +715,15 @@ func TestRuntimeFutureStartNamesTheDefaultEnd(t *testing.T) {
 		t.Errorf("want the message to name the defaulted --end, got %q", stdout)
 	}
 }
+
+// Defends the help naming the --precision range the command enforces (epic
+// 29), so a caller can learn the bound without tripping the refusal first.
+func TestRuntimeHelpNamesThePrecisionRange(t *testing.T) {
+	code, stdout, _ := runCLI(t, "runtime", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %q", code, stdout)
+	}
+	if !strings.Contains(stdout, "Decimal precision for output, 0 to 20") {
+		t.Errorf("want --help to name the --precision range 0 to 20, got %q", stdout)
+	}
+}
