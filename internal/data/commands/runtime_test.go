@@ -577,6 +577,15 @@ var runtimeRefusals = []struct {
 		[]string{`invalid value "-1" for --start`}},
 	{"end before start", []string{"runtime", "--start", "1735800127", "--end", "1735800000"},
 		[]string{"--end", "--start"}},
+	// Epic 29: a negative precision leaked a Go format verb
+	// ("%!-(float64=...)") and one past the cap padded the duration with
+	// zeros, both with exit 0.
+	{"precision negative", []string{"runtime", "--start", "1735800000", "--end", "1735800127", "--precision", "-1"},
+		[]string{`invalid value "-1" for --precision: want 0 to 20`}},
+	{"precision one above the cap", []string{"runtime", "--start", "1735800000", "--end", "1735800127", "--precision", "21"},
+		[]string{`invalid value "21" for --precision: want 0 to 20`}},
+	{"precision far above the cap", []string{"runtime", "--start", "1735800000", "--end", "1735800127", "--precision", "100"},
+		[]string{`invalid value "100" for --precision: want 0 to 20`}},
 }
 
 // Defends epic 28: `runtime --format bogus` (and `HUMAN`) fell through to the
@@ -585,6 +594,7 @@ var runtimeRefusals = []struct {
 // was honoured. An invalid --start exited 1, which reads as a tool failure
 // worth retrying. Each is now a usage error (exit 2) whose message names the
 // cause, in TOON, --json and --plain, and never a formatted duration.
+// Epic 29 added --precision outside 0 to 20 to the same rule.
 func TestRuntimeRefusesInputItCannotHonour(t *testing.T) {
 	for _, c := range runtimeRefusals {
 		t.Run(c.name, func(t *testing.T) {
@@ -638,9 +648,9 @@ func TestRuntimeRefusesInputItCannotHonour(t *testing.T) {
 	}
 }
 
-// Defends the other side of epic 28: the refusals must not reach a call that
-// was always valid. Every one of the six formats, and an end equal to its
-// start, still exit 0 and print the duration they printed before, in TOON,
+// Defends the other side of epics 28 and 29: the refusals must not reach a
+// call that was always valid. Every one of the six formats, an end equal to
+// its start, and --precision 0 through the cap of 20 still exit 0 and print the duration they printed before, in TOON,
 // --json and --plain. The pinned string means a control that printed nothing
 // would not pass.
 func TestRuntimeStillHonoursValidCalls(t *testing.T) {
@@ -657,6 +667,12 @@ func TestRuntimeStillHonoursValidCalls(t *testing.T) {
 		{"compact", []string{"--end", "1735800127", "--format", "compact"}, "2m7.0s"},
 		{"default format", []string{"--end", "1735800127"}, "2m 7.0s"},
 		{"end equal to start", []string{"--end", "1735800000", "--format", "secs"}, "0.0s"},
+		// Epic 29: the --precision bounds must not reach 0 through the cap.
+		// A call with no --precision is the "secs" row above.
+		{"precision 0", []string{"--end", "1735800127", "--format", "secs", "--precision", "0"}, "127s"},
+		{"precision 1, the default", []string{"--end", "1735800127", "--format", "secs", "--precision", "1"}, "127.0s"},
+		{"precision 2", []string{"--end", "1735800127", "--format", "secs", "--precision", "2"}, "127.00s"},
+		{"precision at the cap", []string{"--end", "1735800127", "--format", "secs", "--precision", "20"}, "127." + strings.Repeat("0", 20) + "s"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			args := append([]string{"runtime", "--start", "1735800000"}, c.args...)
@@ -697,5 +713,17 @@ func TestRuntimeFutureStartNamesTheDefaultEnd(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "is before --start "+future+" (--end defaults to now)") {
 		t.Errorf("want the message to name the defaulted --end, got %q", stdout)
+	}
+}
+
+// Defends the help naming the --precision range the command enforces (epic
+// 29), so a caller can learn the bound without tripping the refusal first.
+func TestRuntimeHelpNamesThePrecisionRange(t *testing.T) {
+	code, stdout, _ := runCLI(t, "runtime", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %q", code, stdout)
+	}
+	if !strings.Contains(stdout, "Decimal precision for output, 0 to 20") {
+		t.Errorf("want --help to name the --precision range 0 to 20, got %q", stdout)
 	}
 }

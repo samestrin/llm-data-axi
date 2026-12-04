@@ -43,6 +43,11 @@ var runtimeFormats = map[string]bool{
 	"secs": true, "mins": true, "mins-secs": true, "hms": true, "human": true, "compact": true,
 }
 
+// runtimeMaxPrecision caps --precision. A float64 carries about 17
+// significant digits, so more is padding; a negative value used to leak a Go
+// format verb into the output with exit 0.
+const runtimeMaxPrecision = 20
+
 // newRuntimeCmd creates the runtime command
 func newRuntimeCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -79,7 +84,7 @@ Examples:
 	cmd.Flags().Int64Var(&runtimeStart, "start", 0, "Start epoch timestamp (required)")
 	cmd.Flags().Int64Var(&runtimeEnd, "end", 0, "End epoch timestamp (default: now)")
 	cmd.Flags().StringVar(&runtimeFormat, "format", "human", "Output format: secs, mins, mins-secs, hms, human, compact")
-	cmd.Flags().IntVar(&runtimePrecision, "precision", 1, "Decimal precision for output")
+	cmd.Flags().IntVar(&runtimePrecision, "precision", 1, "Decimal precision for output, 0 to 20")
 	cmd.Flags().BoolVar(&runtimeLabel, "label", false, "Include 'Runtime: ' prefix")
 	cmd.Flags().BoolVar(&runtimeRaw, "raw", false, "Output raw number without unit suffix")
 	cmd.Flags().BoolVar(&runtimeJSON, "json", false, "Output as JSON")
@@ -103,6 +108,9 @@ func runRuntime(cmd *cobra.Command, args []string) error {
 	}
 	if start <= 0 {
 		return invalidFlagValue("start", start, "an epoch timestamp above 0")
+	}
+	if runtimePrecision < 0 || runtimePrecision > runtimeMaxPrecision {
+		return invalidFlagValue("precision", runtimePrecision, "0 to 20")
 	}
 	if end < start {
 		msg := fmt.Sprintf("--end %d is before --start %d", end, start)

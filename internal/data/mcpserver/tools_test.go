@@ -208,3 +208,27 @@ func TestToolSchemaRequiredFields(t *testing.T) {
 		}
 	}
 }
+
+// Defends the MCP runtime tool naming the precision range the CLI enforces
+// (epic 29): a client reading only the schema must not learn of the bound by
+// tripping the refusal.
+func TestRuntimePrecisionDescriptionNamesTheRange(t *testing.T) {
+	for _, tool := range GetToolDefinitions() {
+		if tool.Name != ToolPrefix+"runtime" {
+			continue
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatalf("runtime: failed to parse schema: %v", err)
+		}
+		if got := schema.Properties["precision"].Description; !strings.Contains(got, "0 to 20") {
+			t.Errorf("runtime precision description does not name the range 0 to 20: %q", got)
+		}
+		return
+	}
+	t.Fatal("no runtime tool")
+}
