@@ -579,7 +579,7 @@ func GetToolDefinitions() []ToolDefinition {
 							},
 							"precision": {
 								"type": "integer",
-								"description": "Decimal precision for output (default: 1)"
+								"description": "Decimal precision for output, 0 to 20 (default: 1)"
 							},
 							"label": {
 								"type": "boolean",
