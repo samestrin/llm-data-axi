@@ -322,7 +322,12 @@ type yamlTOONNumberReplacement struct {
 // spelling must survive are carried through as unique quoted placeholders and
 // restored after encoding. Placeholders are checked against keys and strings.
 func encodeYAMLTOON(w io.Writer, key string, value interface{}) error {
-	input := map[string]interface{}{"key": key, "value": value}
+	return encodeYAMLTOONValue(w, map[string]interface{}{"key": key, "value": value})
+}
+
+// encodeYAMLTOONValue is encodeYAMLTOON for any value read by readYAMLAsMap,
+// such as multiget's map of keys to values.
+func encodeYAMLTOONValue(w io.Writer, input interface{}) error {
 	prefix := "llm-data-yaml-number"
 	for yamlTOONHasStringPrefix(input, prefix) {
 		prefix = "_" + prefix
