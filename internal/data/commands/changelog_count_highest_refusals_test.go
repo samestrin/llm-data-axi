@@ -52,15 +52,20 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 	}
 }
 
-// changelogReleaseBodies returns the body of the [Unreleased] section plus the
-// body of every dated release section, each up to the next "## " heading. The
-// guard checks all of them: before the tag the entry lives in [Unreleased],
-// and after release prep dates that section it must remain in the release that
-// shipped it, so checking only the newest section would go red at the next
-// release.
-func changelogReleaseBodies(changelog string) []string {
+// changelogSection is one "## [" release heading and its body, up to the next
+// "## " heading.
+type changelogSection struct {
+	heading string
+	body    string
+}
+
+// changelogSections is the one CHANGELOG section parser: it returns the
+// [Unreleased] section and every dated release section, in file order. Both
+// changelogReleaseBodies and latestReleaseSection read through it, so the
+// guards cannot disagree on where a section starts or ends.
+func changelogSections(changelog string) []changelogSection {
 	lines := strings.Split(changelog, "\n")
-	var bodies []string
+	var sections []changelogSection
 	for i, line := range lines {
 		if !strings.HasPrefix(line, "## [") {
 			continue
@@ -69,7 +74,59 @@ func changelogReleaseBodies(changelog string) []string {
 		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
 			end++
 		}
-		bodies = append(bodies, strings.Join(lines[i+1:end], "\n"))
+		sections = append(sections, changelogSection{heading: line, body: strings.Join(lines[i+1:end], "\n")})
+	}
+	return sections
+}
+
+// changelogReleaseBodies returns the body of the [Unreleased] section plus the
+// body of every dated release section. The guard checks all of them: before
+// the tag the entry lives in [Unreleased], and after release prep dates that
+// section it must remain in the release that shipped it, so checking only the
+// newest section would go red at the next release.
+func changelogReleaseBodies(changelog string) []string {
+	var bodies []string
+	for _, s := range changelogSections(changelog) {
+		bodies = append(bodies, s.body)
 	}
 	return bodies
+}
+
+// Defends epic 30 T2: both CHANGELOG guards read sections through one parser,
+// so the all-releases guards and the latest-release guards cannot drift on
+// where a section starts or ends. The fixture pins what each wrapper takes
+// from the shared parser: every section for changelogReleaseBodies, and the
+// first dated one for latestReleaseSection.
+func TestChangelogSectionsSharedParser(t *testing.T) {
+	const changelog = "# Changelog\n\nintro\n\n## [Unreleased]\n\n- u\n\n## [2.0.0] - 2026-01-02\n\n- b\n\n## [1.0.0] - 2026-01-01\n\n- a\n"
+
+	sections := changelogSections(changelog)
+	wantHeadings := []string{"## [Unreleased]", "## [2.0.0] - 2026-01-02", "## [1.0.0] - 2026-01-01"}
+	if len(sections) != len(wantHeadings) {
+		t.Fatalf("changelogSections returned %d sections, want %d: %#v", len(sections), len(wantHeadings), sections)
+	}
+	for i, want := range wantHeadings {
+		if sections[i].heading != want {
+			t.Errorf("section %d heading = %q, want %q", i, sections[i].heading, want)
+		}
+	}
+
+	bodies := changelogReleaseBodies(changelog)
+	wantBodies := []string{"\n- u\n", "\n- b\n", "\n- a\n"}
+	if len(bodies) != len(wantBodies) {
+		t.Fatalf("changelogReleaseBodies returned %d bodies, want %d: %#v", len(bodies), len(wantBodies), bodies)
+	}
+	for i, want := range wantBodies {
+		if bodies[i] != want {
+			t.Errorf("body %d = %q, want %q", i, bodies[i], want)
+		}
+	}
+
+	latest, ok := latestReleaseSection(changelog)
+	if !ok || latest != "\n- b\n" {
+		t.Errorf("latestReleaseSection = %q, %v; want the first dated body %q, true", latest, ok, "\n- b\n")
+	}
+	if _, ok := latestReleaseSection("# Changelog\n\n## [Unreleased]\n\n- u\n"); ok {
+		t.Error("latestReleaseSection found a dated release in a changelog that has only [Unreleased]")
+	}
 }
