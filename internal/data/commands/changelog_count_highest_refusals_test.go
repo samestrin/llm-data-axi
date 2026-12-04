@@ -31,8 +31,10 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 			if !strings.HasPrefix(line, "- ") {
 				continue
 			}
-			// The CLI entry names both commands and the stray-word case.
-			if strings.Contains(line, "`highest`") && strings.Contains(line, "`count`") && strings.Contains(line, "stray") {
+			// The CLI entry names both commands and the usage error they
+			// now return. It keys on those tokens, not on prose such as
+			// "stray", so rewording the entry does not turn the guard red.
+			if strings.Contains(line, "`highest`") && strings.Contains(line, "`count`") && strings.Contains(line, "exit 2") {
 				cli = true
 			}
 			// The MCP entry names the tool and the files-mode-only forwarding.
@@ -43,7 +45,7 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 	}
 
 	if !cli {
-		t.Error("no changelog entry says count and highest refuse a stray argument; the CLI refusal is undocumented")
+		t.Error("no changelog entry says count and highest refuse with a usage error (exit 2); the CLI refusal is undocumented")
 	}
 	if !mcp {
 		t.Error("no changelog entry says the MCP count tool sends pattern only in files mode; the MCP handler change is undocumented")
