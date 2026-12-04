@@ -44,20 +44,15 @@ func TestChangelogLatestReleaseNamesGitContextEmptyLists(t *testing.T) {
 	t.Fatal("no latest-release entry names `git-context`, so the empty-list fix is undocumented")
 }
 
-// latestReleaseSection returns the body of the newest dated release heading,
-// up to the next heading. It fails closed when there is no dated release. This
-// keeps the documentation guard live after release prep renames [Unreleased].
+// latestReleaseSection returns the body of the newest dated release heading:
+// the first section from changelogSections that is not [Unreleased]. It fails
+// closed when there is no dated release. This keeps the documentation guard
+// live after release prep renames [Unreleased].
 func latestReleaseSection(changelog string) (string, bool) {
-	lines := strings.Split(changelog, "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "## [") || strings.HasPrefix(line, "## [Unreleased]") {
-			continue
+	for _, s := range changelogSections(changelog) {
+		if !strings.HasPrefix(s.heading, "## [Unreleased]") {
+			return s.body, true
 		}
-		end := i + 1
-		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
-			end++
-		}
-		return strings.Join(lines[i+1:end], "\n"), true
 	}
 	return "", false
 }

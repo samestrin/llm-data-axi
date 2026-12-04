@@ -52,15 +52,20 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 	}
 }
 
-// changelogReleaseBodies returns the body of the [Unreleased] section plus the
-// body of every dated release section, each up to the next "## " heading. The
-// guard checks all of them: before the tag the entry lives in [Unreleased],
-// and after release prep dates that section it must remain in the release that
-// shipped it, so checking only the newest section would go red at the next
-// release.
-func changelogReleaseBodies(changelog string) []string {
+// changelogSection is one "## [" release heading and its body, up to the next
+// "## " heading.
+type changelogSection struct {
+	heading string
+	body    string
+}
+
+// changelogSections is the one CHANGELOG section parser: it returns the
+// [Unreleased] section and every dated release section, in file order. Both
+// changelogReleaseBodies and latestReleaseSection read through it, so the
+// guards cannot disagree on where a section starts or ends.
+func changelogSections(changelog string) []changelogSection {
 	lines := strings.Split(changelog, "\n")
-	var bodies []string
+	var sections []changelogSection
 	for i, line := range lines {
 		if !strings.HasPrefix(line, "## [") {
 			continue
@@ -69,7 +74,20 @@ func changelogReleaseBodies(changelog string) []string {
 		for end < len(lines) && !strings.HasPrefix(lines[end], "## ") {
 			end++
 		}
-		bodies = append(bodies, strings.Join(lines[i+1:end], "\n"))
+		sections = append(sections, changelogSection{heading: line, body: strings.Join(lines[i+1:end], "\n")})
+	}
+	return sections
+}
+
+// changelogReleaseBodies returns the body of the [Unreleased] section plus the
+// body of every dated release section. The guard checks all of them: before
+// the tag the entry lives in [Unreleased], and after release prep dates that
+// section it must remain in the release that shipped it, so checking only the
+// newest section would go red at the next release.
+func changelogReleaseBodies(changelog string) []string {
+	var bodies []string
+	for _, s := range changelogSections(changelog) {
+		bodies = append(bodies, s.body)
 	}
 	return bodies
 }
