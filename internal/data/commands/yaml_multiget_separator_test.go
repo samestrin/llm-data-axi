@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -91,5 +92,54 @@ func TestYamlMultigetSeparatorOutsidePlainMinIsAUsageError(t *testing.T) {
 				t.Errorf("want an output.UsageError, got %T %v", err, err)
 			}
 		})
+	}
+}
+
+// Defends the multiget --help against advertising an all-string --json
+// object (epic 31): since epic 26 --json keeps numbers, booleans and null
+// typed, and an example showing only strings tells a caller otherwise. The
+// --separator usage must also say where the flag applies.
+func TestYamlMultigetHelpShowsTypedJSONAndSeparatorScope(t *testing.T) {
+	restoreOutputMode(t)
+	root := NewRootCmd()
+	root.SetArgs([]string{"yaml", "multiget", "--help"})
+	var out bytes.Buffer
+	root.SetOut(&out)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	var example string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "--json:"); ok {
+			example = strings.TrimSpace(rest)
+			break
+		}
+	}
+	var obj map[string]interface{}
+	if err := json.Unmarshal([]byte(example), &obj); err != nil {
+		t.Fatalf("--json example %q is not a JSON object: %v", example, err)
+	}
+	var number, boolean, null bool
+	for _, v := range obj {
+		switch v.(type) {
+		case float64:
+			number = true
+		case bool:
+			boolean = true
+		case nil:
+			null = true
+		}
+	}
+	if !number || !boolean || !null {
+		t.Errorf("--json example %q should show a number, a boolean and null", example)
+	}
+
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "--separator") {
+			if !strings.Contains(line, "--plain --min") {
+				t.Errorf("--separator usage should say it applies to --plain --min: %q", line)
+			}
+		}
 	}
 }
