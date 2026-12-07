@@ -292,8 +292,9 @@ Keys can be specified via:
 Output Formats:
   default: TOON with each key and value
   --plain: key=value (one per line)
-  --json:  {"key1": "value1", "key2": "value2"}
+  --json:  {"name": "api", "port": 8080, "debug": true, "owner": null}
   --min:   values only, with --plain or --json. No effect on TOON.
+  --separator: joins the values under --plain --min (default newline).
 
 Examples:
   llm-data yaml multiget --file config.yaml helper.llm project.type
@@ -304,6 +305,22 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if file == "" {
 				return fmt.Errorf("--file flag is required")
+			}
+			// The default separator is always set, so only an explicit
+			// --separator can be refused where it would be ignored.
+			if cmd.Flags().Changed("separator") {
+				mode := ""
+				switch {
+				case GlobalAXIOutput:
+					mode = "TOON"
+				case jsonOutput:
+					mode = "--json"
+				case !minOutput:
+					mode = "--plain without --min"
+				}
+				if mode != "" {
+					return &output.UsageError{Msg: fmt.Sprintf("--separator applies to --plain --min only, not %s: it would be ignored", mode)}
+				}
 			}
 
 			// Collect keys from all sources
@@ -384,9 +401,11 @@ Examples:
 					return printJSONLine(cmd.OutOrStdout(), "yaml multiget", results)
 				}
 			} else if minOutput {
-				for _, key := range orderedKeys {
-					fmt.Fprintln(cmd.OutOrStdout(), formatValue(results[key]))
+				values := make([]string, len(orderedKeys))
+				for i, key := range orderedKeys {
+					values[i] = formatValue(results[key])
 				}
+				fmt.Fprintln(cmd.OutOrStdout(), strings.Join(values, separator))
 			} else {
 				for _, key := range orderedKeys {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", key, formatValue(results[key]))
@@ -399,7 +418,7 @@ Examples:
 
 	cmd.Flags().StringVar(&file, "file", "", "Path to YAML config file (required)")
 	cmd.Flags().StringVar(&defaults, "defaults", "", "JSON object of default values")
-	cmd.Flags().StringVar(&separator, "separator", "\n", "Value separator for --min output")
+	cmd.Flags().StringVar(&separator, "separator", "\n", "Value separator for --plain --min output")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	cmd.Flags().BoolVar(&minOutput, "min", false, "Values only under --json or --plain (no effect on TOON)")
 	cmd.Flags().StringVar(&requiredFile, "required-file", "", "File containing required keys (one per line, # comments supported)")
