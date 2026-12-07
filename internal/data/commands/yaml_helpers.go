@@ -312,6 +312,11 @@ func yamlTagScalarText(node ast.Node) (string, bool) {
 	}
 }
 
+// yamlTOONQuotePlaceholder builds the text a placeholder is expected to appear
+// as in encoded TOON. It is a variable so a test can change the needle and
+// prove an unrestored placeholder is caught.
+var yamlTOONQuotePlaceholder = strconv.Quote
+
 type yamlTOONNumberReplacement struct {
 	quoted string
 	raw    string
@@ -374,7 +379,7 @@ func yamlTOONProjectNumbers(value interface{}, prefix string, replacements *[]ya
 			return v
 		}
 		placeholder := fmt.Sprintf("%s:%d", prefix, len(*replacements))
-		*replacements = append(*replacements, yamlTOONNumberReplacement{quoted: strconv.Quote(placeholder), raw: raw})
+		*replacements = append(*replacements, yamlTOONNumberReplacement{quoted: yamlTOONQuotePlaceholder(placeholder), raw: raw})
 		return placeholder
 	case map[string]interface{}:
 		result := make(map[string]interface{}, len(v))
