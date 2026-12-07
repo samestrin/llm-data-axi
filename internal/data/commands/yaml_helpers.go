@@ -344,8 +344,14 @@ func encodeYAMLTOONValue(w io.Writer, input interface{}) error {
 		return err
 	}
 	result := encoded.Bytes()
+	// Each placeholder is unique, so it must be found exactly once. If the
+	// encoder quoted it some other way, the number would print as the
+	// placeholder text; refuse instead, before anything is written.
 	for _, replacement := range replacements {
-		result = bytes.ReplaceAll(result, []byte(replacement.quoted), []byte(replacement.raw))
+		if n := bytes.Count(result, []byte(replacement.quoted)); n != 1 {
+			return fmt.Errorf("TOON number restore: placeholder %s found %d times in encoded output, want 1", replacement.quoted, n)
+		}
+		result = bytes.Replace(result, []byte(replacement.quoted), []byte(replacement.raw), 1)
 	}
 	_, err := w.Write(result)
 	return err
