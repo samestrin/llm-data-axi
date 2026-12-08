@@ -85,6 +85,7 @@ func assertEmptyDir(t *testing.T, dir string) {
 func runSetupCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	cmd := newSetupCmd()
+	cmd.SilenceUsage = true // as under the root
 	out := new(bytes.Buffer)
 	cmd.SetOut(out)
 	cmd.SetErr(new(bytes.Buffer))
@@ -1085,6 +1086,62 @@ func TestSetupUninstallRestoresPreSetupFixture(t *testing.T) {
 	}
 }
 
+// Defends entry-level ownership inside a shared hook group: uninstall removes
+// only setup's command, never the user's neighbouring command or its group.
+func TestSetupUninstallPreservesForeignEntriesInMixedGroup(t *testing.T) {
+	project, _ := setupEnv(t)
+	before := `{
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [{
+      "matcher": "startup",
+      "hooks": [{"type": "command", "command": "echo keep"}]
+    }]
+  }
+}
+`
+	writeSettings(t, project, before)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	mixed := `{
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [{
+      "matcher": "startup",
+      "hooks": [
+        {"type": "command", "command": "` + setupHookCommand + `"},
+        {"type": "command", "command": "echo keep"}
+      ]
+    }]
+  }
+}
+`
+	writeSettings(t, project, mixed)
+	var shape struct {
+		Hooks struct {
+			SessionStart []json.RawMessage `json:"SessionStart"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(mixed), &shape); err != nil {
+		t.Fatal(err)
+	}
+	installed := sessionStartCommands(t, []byte(mixed))
+	if len(shape.Hooks.SessionStart) != 1 || len(installed) != 2 || installed[0] != setupHookCommand || installed[1] != "echo keep" {
+		t.Fatalf("mixed-group fixture is invalid: groups = %d, commands = %v", len(shape.Hooks.SessionStart), installed)
+	}
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude", "--uninstall")
+	if err != nil {
+		t.Fatalf("setup --uninstall: %v", err)
+	}
+	assertJSONValueEqual(t, readFile(t, settingsPath(project)), []byte(before))
+	if !strings.Contains(out, "skipped "+filepath.Join(".claude", "settings.json")) ||
+		!strings.Contains(out, `hook "echo keep" not written by setup`) {
+		t.Errorf("foreign command in setup's group was not reported skipped:\n%s", out)
+	}
+}
+
 // Defends deletion of a settings file only after removing setup's hook leaves
 // an empty object, whether that object is {} or {"hooks":{}}. The directories
 // setup created are then removed bottom-up rather than left as empty chrome.
@@ -1242,22 +1299,37 @@ func TestSetupUninstallDryRunRemovesNothing(t *testing.T) {
 	}
 }
 
-// Defends planning-first cleanup: a parse failure in a later target must stop
-// the command before an earlier target's settings or managed files are removed.
+// Defends planning-first cleanup: malformed JSON or nested hook shapes in a
+// later target stop the command before any target's files are removed.
 func TestSetupUninstallParseFailureRemovesNothing(t *testing.T) {
-	project, _ := setupEnv(t)
-	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-	writeProjectFile(t, codexHooksPath(project), `{"hooks": `)
-	before := snapshot(t, project)
+	for _, tc := range []struct {
+		name     string
+		contents string
+		wantErr  string
+	}{
+		{name: "invalid JSON", contents: `{"hooks": `, wantErr: "hooks.json"},
+		{name: "hooks is not an object", contents: `{"hooks": 5}`, wantErr: `"hooks"`},
+		{name: "SessionStart is not a list", contents: `{"hooks":{"SessionStart":{}}}`, wantErr: `"hooks.SessionStart" is not a list`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := setupEnv(t)
+			if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			writeProjectFile(t, codexHooksPath(project), tc.contents)
+			before := snapshot(t, project)
 
-	_, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall")
-	if err == nil || !strings.Contains(err.Error(), "hooks.json") {
-		t.Fatalf("uninstall over invalid hooks.json: err = %v", err)
-	}
-	if after := snapshot(t, project); !reflect.DeepEqual(after, before) {
-		t.Errorf("planning failure removed or changed files:\nbefore: %v\nafter:  %v", before, after)
+			_, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall")
+			if err == nil || !strings.Contains(err.Error(), "hooks.json") || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("uninstall over invalid hooks.json: err = %v, want text %q", err, tc.wantErr)
+			}
+			if got := output.ExitCodeFor(err); got != 1 {
+				t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
+			}
+			if after := snapshot(t, project); !reflect.DeepEqual(after, before) {
+				t.Errorf("planning failure removed or changed files:\nbefore: %v\nafter:  %v", before, after)
+			}
+		})
 	}
 }
 
@@ -1286,7 +1358,7 @@ func TestSetupUninstallApplyFailureReportsEveryOutcome(t *testing.T) {
 		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
 	}
 	var res SetupResult
-	if jsonErr := json.NewDecoder(strings.NewReader(out)).Decode(&res); jsonErr != nil {
+	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
 		t.Fatalf("failed uninstall did not report its JSON result: %v\n%s", jsonErr, out)
 	}
 	status := make(map[string]string, len(res.Files))
@@ -1312,6 +1384,52 @@ func TestSetupUninstallApplyFailureReportsEveryOutcome(t *testing.T) {
 	}
 	if _, statErr := os.Stat(skillPath(project)); statErr != nil {
 		t.Errorf("failed skill deletion did not leave the file in place: %v", statErr)
+	}
+}
+
+// Defends write-failure reporting after earlier deletions: the failed settings
+// rewrite is not mistaken for a removal, later targets are not attempted, and
+// the machine-readable result remains pure JSON while the command exits 1.
+func TestSetupUninstallApplyWriteFailureReportsEveryOutcome(t *testing.T) {
+	project, _ := setupEnv(t)
+	writeProjectFile(t, codexHooksPath(project), `{"notice":"keep"}`)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	oldWrite := setupWrite
+	t.Cleanup(func() { setupWrite = oldWrite })
+	setupWrite = func(path string, data []byte, perm os.FileMode) error {
+		if path == codexHooksPath(project) {
+			return fmt.Errorf("forced write failure")
+		}
+		return os.WriteFile(path, data, perm)
+	}
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall", "--json")
+	if err == nil || !strings.Contains(err.Error(), "forced write failure") {
+		t.Fatalf("uninstall write failure: err = %v\n%s", err, out)
+	}
+	if got := output.ExitCodeFor(err); got != 1 {
+		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
+	}
+	var res SetupResult
+	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
+		t.Fatalf("failed uninstall did not report pure JSON: %v\n%s", jsonErr, out)
+	}
+	status := make(map[string]string, len(res.Files))
+	for _, f := range res.Files {
+		status[f.Path] = f.Status
+	}
+	settingsRel := filepath.Join(".claude", "settings.json")
+	codexHooksRel := filepath.Join(".codex", "hooks.json")
+	if status[settingsRel] != "removed" || status[codexHooksRel] != "failed" || status[openCodePluginRel] != "not_attempted" {
+		t.Errorf("apply outcomes = %+v, want settings removed, Codex hooks failed and OpenCode not_attempted", res.Files)
+	}
+	if _, statErr := os.Stat(settingsPath(project)); !os.IsNotExist(statErr) {
+		t.Errorf("earlier settings deletion was not applied (stat err %v)", statErr)
+	}
+	if _, statErr := os.Stat(openCodePluginPath(project)); statErr != nil {
+		t.Errorf("later OpenCode plugin was attempted after the write failure: %v", statErr)
 	}
 }
 
