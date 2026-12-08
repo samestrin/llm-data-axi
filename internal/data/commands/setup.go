@@ -96,6 +96,7 @@ export default {
 var (
 	setupLookPath   = exec.LookPath
 	setupExecutable = os.Executable
+	setupWrite      = os.WriteFile
 	setupRemove     = os.Remove
 )
 
@@ -468,7 +469,7 @@ func runSetupUninstall(path string, targets []string, dryRun bool) (SetupResult,
 			file.Status = "wrote"
 			if dryRun {
 				file.Status = "would_write"
-			} else if err := os.WriteFile(full, p.content, 0o644); err != nil {
+			} else if err := setupWrite(full, p.content, 0o644); err != nil {
 				applyErr = fmt.Errorf("write %s: %w", p.rel, err)
 				file.Status = "failed"
 				file.Reason = applyErr.Error()
