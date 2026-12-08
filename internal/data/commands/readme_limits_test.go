@@ -323,15 +323,15 @@ func TestReadmeLimitsDescribeSetupUninstall(t *testing.T) {
 
 	bullet := ""
 	for _, line := range strings.Split(readmeFileSection(t, "Limits"), "\n") {
-		if strings.HasPrefix(line, "- `setup`") {
+		if strings.HasPrefix(line, "- `setup --uninstall`") {
 			bullet = line
 			break
 		}
 	}
 	if bullet == "" {
-		t.Fatal("README.md ## Limits has no bullet starting with - `setup`")
+		t.Fatal("README.md ## Limits has no bullet starting with - `setup --uninstall`")
 	}
-	for _, p := range []string{"`setup --uninstall`", "skipped", "features", "hooks = true"} {
+	for _, p := range []string{"skipped", "features", "hooks = true"} {
 		if !strings.Contains(bullet, p) {
 			t.Errorf("README.md ## Limits setup bullet does not state %q:\n%s", p, bullet)
 		}
