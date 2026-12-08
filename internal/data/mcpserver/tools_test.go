@@ -19,7 +19,7 @@ var portedTools = []string{
 	"catfiles", "count", "detect", "discover_tests",
 	"git_changes", "git_context",
 	"grep", "highest", "json_query",
-	"markdown_frontmatter", "markdown_headers", "markdown_section", "markdown_tasks",
+	"markdown_codeblocks", "markdown_frontmatter", "markdown_headers", "markdown_section", "markdown_tasks",
 	"math", "multiexists", "multigrep",
 	"repo_root", "runtime", "stats", "template",
 	"tree", "yaml_get", "yaml_multiget", "yaml_multiset",
@@ -163,6 +163,7 @@ func TestToolSchemaRequiredFields(t *testing.T) {
 		ToolPrefix + "markdown_section":     {"file", "title"},
 		ToolPrefix + "markdown_frontmatter": {"file"},
 		ToolPrefix + "markdown_tasks":       {"file"},
+		ToolPrefix + "markdown_codeblocks":  {"file"},
 		ToolPrefix + "json_query":           {"file", "path"},
 	}
 

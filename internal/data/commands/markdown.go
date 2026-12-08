@@ -42,7 +42,8 @@ Subcommands:
   headers       List the headers with their level and line
   section       Print one section, by its title
   frontmatter   Parse the leading YAML frontmatter block
-  tasks         List the task items with their state and counts`,
+  tasks         List the task items with their state and counts
+  codeblocks    List the fenced code blocks with their language`,
 		// Runnable so cobra validates the argument instead of printing help
 		// and exiting 0 for a removed or misspelt subcommand.
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -57,6 +58,7 @@ Subcommands:
 		newMarkdownSectionCmd(),
 		newMarkdownFrontmatterCmd(),
 		newMarkdownTasksCmd(),
+		newMarkdownCodeblocksCmd(),
 	)
 	return cmd
 }

@@ -489,6 +489,27 @@ func GetToolDefinitions() []ToolDefinition {
 					}`),
 		},
 		{
+			Name:        ToolPrefix + "markdown_codeblocks",
+			Description: "List the fenced code blocks of a markdown file with their number, language and code, or only the numbers and languages with list. Only backtick fences whose info string is a bare word are blocks, as llm-tools scanned them; a tilde fence or an unclosed one is not a block." + relativePathBaseDescription,
+			InputSchema: json.RawMessage(`{
+						"type": "object",
+						"properties": {
+							"file": {
+								"type": "string"
+							},
+							"language": {
+								"type": "string",
+								"description": "Only blocks whose fence names this language (case-insensitive)"
+							},
+							"list": {
+								"type": "boolean",
+								"description": "Only each block's number and language, not its code"
+							}
+						},
+						"required": ["file"]
+					}`),
+		},
+		{
 			Name:        ToolPrefix + "json_query",
 			Description: "Retrieve a value from a JSON file by dot-notation path (users[0].name, users[-1], [0].name), with the path syntax of yaml_get. The file is always a file, never a JSON string; a path not in the file is an error." + relativePathBaseDescription,
 			InputSchema: json.RawMessage(`{

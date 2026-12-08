@@ -382,6 +382,7 @@ var commandRegistry = map[string]func(map[string]interface{}) []string{
 	"markdown_section":     buildMarkdownSectionArgs,
 	"markdown_frontmatter": buildMarkdownFrontmatterArgs,
 	"markdown_tasks":       buildMarkdownTasksArgs,
+	"markdown_codeblocks":  buildMarkdownCodeblocksArgs,
 	"json_query":           buildJSONQueryArgs,
 	"catfiles":             buildCatfilesArgs,
 	"math":                 buildMathArgs,
@@ -788,6 +789,20 @@ func buildMarkdownTasksArgs(args map[string]interface{}) []string {
 	cmdArgs := []string{"markdown", "tasks"}
 	if getBool(args, "summary") {
 		cmdArgs = append(cmdArgs, "--summary")
+	}
+	if file, ok := args["file"].(string); ok {
+		cmdArgs = appendPositionals(cmdArgs, file)
+	}
+	return cmdArgs
+}
+
+func buildMarkdownCodeblocksArgs(args map[string]interface{}) []string {
+	cmdArgs := []string{"markdown", "codeblocks"}
+	if language, ok := args["language"].(string); ok {
+		cmdArgs = append(cmdArgs, "--language", language)
+	}
+	if getBool(args, "list") {
+		cmdArgs = append(cmdArgs, "--list")
 	}
 	if file, ok := args["file"].(string); ok {
 		cmdArgs = appendPositionals(cmdArgs, file)
