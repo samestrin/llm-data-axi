@@ -6,7 +6,7 @@ Measured with `llm-data` version `2.2.0`. To reproduce, check out each repositor
 
 Repositories:
 
-- llm-data-axi: at commit b25bee11d2c65ca56ba0b54582b28527b246bb8a
+- llm-data-axi: at commit 64fd6b72a565b65b88b6e8d7876765412207d077
 - spf13/cobra@v1.8.0: not a git checkout
 
 Commands:
@@ -24,7 +24,7 @@ Commands:
 | llm-data-axi | `stats` | 1089 | 272 | 298 | 74 | 72.6% |
 | llm-data-axi | `detect` | 136 | 34 | 97 | 24 | 28.7% |
 | llm-data-axi | `discover-tests` | 223 | 55 | 166 | 41 | 25.6% |
-| llm-data-axi | `grep` | 219834 | 54958 | 141149 | 35287 | 35.8% |
+| llm-data-axi | `grep` | 219860 | 54965 | 141175 | 35293 | 35.8% |
 | llm-data-axi | `multigrep` | 22197 | 5549 | 17285 | 4321 | 22.1% |
 | spf13/cobra@v1.8.0 | `tree` | 7824 | 1956 | 4129 | 1032 | 47.2% |
 | spf13/cobra@v1.8.0 | `stats` | 685 | 171 | 218 | 54 | 68.2% |
@@ -32,4 +32,4 @@ Commands:
 | spf13/cobra@v1.8.0 | `discover-tests` | 442 | 110 | 351 | 87 | 20.6% |
 | spf13/cobra@v1.8.0 | `grep` | 78819 | 19704 | 45614 | 11403 | 42.1% |
 | spf13/cobra@v1.8.0 | `multigrep` | 9029 | 2257 | 6077 | 1519 | 32.7% |
-| **total** |  | 373757 | 93439 | 229478 | 57369 | 38.6% |
+| **total** |  | 373783 | 93445 | 229504 | 57376 | 38.6% |
