@@ -628,3 +628,36 @@ func TestMathExactFloatBoundaryStillSucceeds(t *testing.T) {
 		t.Errorf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
+
+// TestMathHugeExactIntegersStayExactInTOON defends against projectJSON turning
+// integers beyond int64/uint64 into float64. Those values must cross the AXI
+// encoder as quoted digits, not as rounded bare numbers with a successful exit.
+func TestMathHugeExactIntegersStayExactInTOON(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		result     string
+	}{
+		{expression: "10**30+1", result: "1" + strings.Repeat("0", 29) + "1"},
+		{expression: "2**64+1", result: "18446744073709551617"},
+		{expression: "10**300+1", result: "1" + strings.Repeat("0", 299) + "1"},
+		{expression: "(-2)**65-1", result: "-36893488147419103233"},
+	} {
+		for _, mode := range []string{"TOON", "--axi"} {
+			t.Run(tc.expression+"/"+mode, func(t *testing.T) {
+				args := []string{"math", tc.expression}
+				if mode == "--axi" {
+					args = append(args, mode)
+				}
+				code, stdout, stderr := runCLI(t, args...)
+				if code != 0 || stderr != "" {
+					t.Fatalf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
+				}
+				printedExpression := strings.ReplaceAll(tc.expression, "**", "^")
+				want := "expression: " + printedExpression + "\nresult: " + strconv.Quote(tc.result) + "\n"
+				if stdout != want {
+					t.Errorf("stdout mismatch\ngot:  %q\nwant: %q", stdout, want)
+				}
+			})
+		}
+	}
+}
