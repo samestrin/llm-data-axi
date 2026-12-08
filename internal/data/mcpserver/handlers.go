@@ -587,9 +587,12 @@ func buildCountArgs(args map[string]interface{}) []string {
 	if getBool(args, "recursive") {
 		cmdArgs = append(cmdArgs, "--recursive")
 	}
-	// The CLI refuses --pattern outside files mode, so drop it there
-	// rather than turn an MCP call into an error.
-	if pattern, ok := args["pattern"].(string); ok && mode == "files" {
+	// The pattern is forwarded on every call, not just in files mode: the
+	// CLI refuses --pattern outside files mode with a usage error naming
+	// the flag, and dropping it here would return a successful count that
+	// silently ignored an input the caller sent — the false-success shape
+	// this repository refuses everywhere else.
+	if pattern, ok := args["pattern"].(string); ok {
 		cmdArgs = append(cmdArgs, "--pattern", pattern)
 	}
 	if getBoolDefault(args, "json", true) {

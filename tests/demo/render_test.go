@@ -214,21 +214,18 @@ func TestRenderScriptBuildsAndRunsVhsWhenEverythingIsPresent(t *testing.T) {
 }
 
 // The README tells the operator to run the script, and Git only carries the
-// executable bit if it is set on the index entry, so both are checked here:
-// a render instruction that cannot be executed as written is docs drift.
-func TestRenderScriptIsExecutableAndStrict(t *testing.T) {
+// executable bit if it is set on the index entry, so it is checked here: a
+// render instruction that cannot be executed as written is docs drift. The
+// script's own behavior — that a failed preflight is never survived — is
+// what the stub-executable tests above prove, so this test does not grep the
+// script's source for shell options: the same text in a comment or dead code
+// would pass that, and a behavior-preserving refactor could fail it.
+func TestRenderScriptIsExecutable(t *testing.T) {
 	info, err := os.Stat(renderScript)
 	if err != nil {
 		t.Fatalf("cannot stat %s: %v", renderScript, err)
 	}
 	if info.Mode()&0o111 == 0 {
 		t.Errorf("%s is not executable; the docs tell the reader to run it directly", renderScript)
-	}
-	body, err := os.ReadFile(renderScript)
-	if err != nil {
-		t.Fatalf("cannot read %s: %v", renderScript, err)
-	}
-	if !strings.Contains(string(body), "set -euo pipefail") {
-		t.Errorf("%s does not start with set -euo pipefail; a failed preflight must not be survived", renderScript)
 	}
 }
