@@ -29,8 +29,10 @@ import (
 // that the cadence skills actually call, minus the four that moved back to
 // cadence in epic 11.2 T3 (plan_type, project_components, tier_classifier,
 // diff_smell). Epic 20 added five: markdown_headers, markdown_section,
-// markdown_frontmatter, markdown_tasks and json_query.
-const portedToolCount = 25
+// markdown_frontmatter, markdown_tasks and json_query. EST-11125 added
+// markdown_codeblocks, the one markdown subcommand llm-tools had that
+// llm-data did not.
+const portedToolCount = 26
 
 func TestToolCount(t *testing.T) {
 	if got := len(mcpserver.GetToolDefinitions()); got != portedToolCount {

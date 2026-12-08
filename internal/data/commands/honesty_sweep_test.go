@@ -134,10 +134,10 @@ var sweepTable = map[string]sweepEntry{
 		plainReason:     "prints the value, no count line",
 	},
 	"markdown": {
-		missingReason:   "the parent of headers, section, frontmatter and tasks, each swept on its own",
-		wrongTypeReason: "the parent of headers, section, frontmatter and tasks, each swept on its own",
-		emptyKeysReason: "the parent of headers, section, frontmatter and tasks; a bare run prints help",
-		plainReason:     "the parent of headers, section, frontmatter and tasks; a bare run prints help",
+		missingReason:   "the parent of headers, section, frontmatter, tasks and codeblocks, each swept on its own",
+		wrongTypeReason: "the parent of headers, section, frontmatter, tasks and codeblocks, each swept on its own",
+		emptyKeysReason: "the parent of headers, section, frontmatter, tasks and codeblocks; a bare run prints help",
+		plainReason:     "the parent of headers, section, frontmatter, tasks and codeblocks; a bare run prints help",
 	},
 	"markdown frontmatter": {
 		missing:         func(fx sweepFixture) []string { return []string{"markdown", "frontmatter", fx.missing} },
@@ -163,6 +163,13 @@ var sweepTable = map[string]sweepEntry{
 		wrongType:  func(fx sweepFixture) []string { return []string{"markdown", "tasks", fx.empty} },
 		empty:      func(fx sweepFixture) []string { return []string{"markdown", "tasks", fx.blank} },
 		emptyKeys:  []string{"tasks", "total"},
+		plainCount: "TOTAL: 0",
+	},
+	"markdown codeblocks": {
+		missing:    func(fx sweepFixture) []string { return []string{"markdown", "codeblocks", fx.missing} },
+		wrongType:  func(fx sweepFixture) []string { return []string{"markdown", "codeblocks", fx.empty} },
+		empty:      func(fx sweepFixture) []string { return []string{"markdown", "codeblocks", fx.blank} },
+		emptyKeys:  []string{"blocks", "total"},
 		plainCount: "TOTAL: 0",
 	},
 	"math": {

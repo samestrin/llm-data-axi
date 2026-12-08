@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-// Defends epic 20 T6 end to end: each of the five new tools, asked for
-// format "axi", must return the TOON the CLI itself prints for the same
-// arguments, not JSON. The llm-tools server appended --json --min to every
-// command, so a client asking for TOON got JSON with exit 0; comparing to the
-// CLI's own output (and naming a key line) means an empty, JSON or garbled
-// reply cannot pass.
+// Defends epic 20 T6 end to end (and EST-11125's codeblocks tool): each
+// new tool, asked for format "axi", must return the TOON the CLI itself
+// prints for the same arguments, not JSON. The llm-tools server appended
+// --json --min to every command, so a client asking for TOON got JSON with
+// exit 0; comparing to the CLI's own output (and naming a key line) means an
+// empty, JSON or garbled reply cannot pass.
 func TestNewToolsReturnTheCLIsTOONOverStdio(t *testing.T) {
 	cli, _ := builtBinaries(t)
 	dir := resolvedTempDir(t)
@@ -42,6 +42,10 @@ func TestNewToolsReturnTheCLIsTOONOverStdio(t *testing.T) {
 			[]string{"markdown", "frontmatter", md}, "title: Plan"},
 		{"llm_data_markdown_tasks", map[string]interface{}{"file": md},
 			[]string{"markdown", "tasks", md}, "total: 2"},
+		{"llm_data_markdown_codeblocks", map[string]interface{}{"file": md},
+			[]string{"markdown", "codeblocks", md}, "total: 1"},
+		{"llm_data_markdown_codeblocks", map[string]interface{}{"file": md, "list": true},
+			[]string{"markdown", "codeblocks", "--list", md}, "total: 1"},
 		{"llm_data_json_query", map[string]interface{}{"file": js, "path": "users[0].name"},
 			[]string{"json", "query", js, "users[0].name"}, "value: ada"},
 	}
