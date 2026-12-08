@@ -1,0 +1,184 @@
+package demo
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const renderScript = "../../docs/demo/render.sh"
+
+// These tests defend docs/demo/render.sh. A demo GIF once shipped rendered in
+// vhs's serif fallback, because the tape sets FontFamily "JetBrains Mono" but
+// nothing checked the font was present before a render — vhs reports no error
+// and exits 0 when it falls back. So the script must stop the render itself:
+// exit non-zero, with a message naming what is missing, before vhs is invoked.
+// vhs never really runs here. Every tool is a stub, and the vhs stub leaves a
+// marker file: an absent marker is the proof the render never started, which
+// is what keeps a real render out of CI.
+
+// stubDir is a directory of stub executables that shadows the real tools on
+// PATH. fcList is the output of the fc-list stub, with nil meaning fc-list
+// itself is not installed; missing is the set of tools whose stubs are left
+// out, simulating a tool that is not on PATH.
+type stubDir struct {
+	dir    string
+	marker string
+}
+
+// writeStub writes one executable stub.
+func writeStub(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("cannot write the %s stub: %v", name, err)
+	}
+}
+
+// prepareStubs builds the stub directory for one render.sh run. fcList is what
+// the fc-list stub prints; nil means fc-list is not installed. missing names
+// recording tools (vhs, ttyd, ffmpeg) whose stubs are left off the PATH.
+// Removing a stub that was never written is an error, so a misspelled name
+// fails the test instead of quietly leaving the tool installed.
+func prepareStubs(t *testing.T, fcList []string, missing ...string) stubDir {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := stubDir{dir: bin, marker: filepath.Join(dir, "vhs-was-called")}
+	// The vhs stub records that it ran: the whole point of these tests is that
+	// a failing preflight never reaches it.
+	writeStub(t, bin, "vhs", "#!/bin/sh\necho \"vhs $*\" > \"$VHS_MARKER\"\nexit 0\n")
+	writeStub(t, bin, "ttyd", "#!/bin/sh\nexit 0\n")
+	writeStub(t, bin, "ffmpeg", "#!/bin/sh\nexit 0\n")
+	if fcList != nil {
+		writeStub(t, bin, "fc-list", "#!/bin/sh\ncat <<'EOF'\n"+strings.Join(fcList, "\n")+"\nEOF\n")
+	}
+	for _, name := range missing {
+		if err := os.Remove(filepath.Join(bin, name)); err != nil {
+			t.Fatalf("cannot remove the %s stub: %v", name, err)
+		}
+	}
+	return st
+}
+
+// runRenderScript runs the script with the stub directory first on PATH and
+// only the system directories after it, from a directory that is not the
+// repository root, so the script has to find the root itself the way the
+// release checklist tells the operator to run it from anywhere. It returns the
+// combined output and the exit error.
+func runRenderScript(t *testing.T, st stubDir) (string, error) {
+	t.Helper()
+	script, err := filepath.Abs(renderScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{
+		"PATH=" + st.dir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"VHS_MARKER=" + st.marker,
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// vhsRan reports whether the vhs stub was invoked during a render.sh run.
+func vhsRan(t *testing.T, st stubDir) bool {
+	t.Helper()
+	_, err := os.Stat(st.marker)
+	return err == nil
+}
+
+// The bug this file exists for: fontconfig is installed and lists fonts, but
+// not JetBrains Mono. vhs would silently render in its serif fallback and exit
+// 0; render.sh must exit non-zero, name the font, and never start vhs.
+func TestRenderScriptRefusesWhenJetBrainsMonoIsMissing(t *testing.T) {
+	st := prepareStubs(t, []string{"DejaVu Sans", "FreeSerif"})
+	out, err := runRenderScript(t, st)
+	if err == nil {
+		t.Fatalf("render.sh exited 0 without JetBrains Mono installed; vhs would have recorded its serif fallback:\n%s", out)
+	}
+	if !strings.Contains(out, "JetBrains Mono") {
+		t.Errorf("render.sh does not name the missing font:\n%s", out)
+	}
+	if vhsRan(t, st) {
+		t.Errorf("render.sh invoked vhs without the font installed; the render must stop before vhs")
+	}
+}
+
+// A font that only shares the name prefix is not the font the tape sets, and
+// matching it would pass the check while vhs still resolves different metrics.
+func TestRenderScriptRefusesWhenOnlyASimilarFontIsInstalled(t *testing.T) {
+	st := prepareStubs(t, []string{"JetBrains Mono ExtraBold"})
+	out, err := runRenderScript(t, st)
+	if err == nil {
+		t.Fatalf("render.sh exited 0 with only a JetBrains Mono variant installed:\n%s", out)
+	}
+	if !strings.Contains(out, "JetBrains Mono") {
+		t.Errorf("render.sh does not name the missing font:\n%s", out)
+	}
+	if vhsRan(t, st) {
+		t.Errorf("render.sh invoked vhs without the exact family installed")
+	}
+}
+
+// fc-list itself missing from PATH is a failure too, not a pass: without it
+// the font cannot be checked, and an unchecked render is the bug.
+func TestRenderScriptRefusesWhenFcListIsMissing(t *testing.T) {
+	st := prepareStubs(t, nil)
+	out, err := runRenderScript(t, st)
+	if err == nil {
+		t.Fatalf("render.sh exited 0 without fc-list on PATH:\n%s", out)
+	}
+	if !strings.Contains(out, "fc-list") {
+		t.Errorf("render.sh does not name the missing fc-list:\n%s", out)
+	}
+	if vhsRan(t, st) {
+		t.Errorf("render.sh invoked vhs without a way to check the font")
+	}
+}
+
+// The recording tools are checked as well: a render without vhs, ttyd or ffmpeg
+// cannot produce the GIF, and each must be named when it is missing.
+func TestRenderScriptRefusesWhenARecordingToolIsMissing(t *testing.T) {
+	for _, tool := range []string{"vhs", "ttyd", "ffmpeg"} {
+		t.Run(tool, func(t *testing.T) {
+			st := prepareStubs(t, []string{"JetBrains Mono"}, tool)
+			out, err := runRenderScript(t, st)
+			if err == nil {
+				t.Fatalf("render.sh exited 0 without %s on PATH:\n%s", tool, out)
+			}
+			if !strings.Contains(out, tool) {
+				t.Errorf("render.sh does not name the missing %s:\n%s", tool, out)
+			}
+			if vhsRan(t, st) {
+				t.Errorf("render.sh invoked vhs without %s installed", tool)
+			}
+		})
+	}
+}
+
+// The README tells the operator to run the script, and Git only carries the
+// executable bit if it is set on the index entry, so both are checked here:
+// a render instruction that cannot be executed as written is docs drift.
+func TestRenderScriptIsExecutableAndStrict(t *testing.T) {
+	info, err := os.Stat(renderScript)
+	if err != nil {
+		t.Fatalf("cannot stat %s: %v", renderScript, err)
+	}
+	if info.Mode()&0o111 == 0 {
+		t.Errorf("%s is not executable; the docs tell the reader to run it directly", renderScript)
+	}
+	body, err := os.ReadFile(renderScript)
+	if err != nil {
+		t.Fatalf("cannot read %s: %v", renderScript, err)
+	}
+	if !strings.Contains(string(body), "set -euo pipefail") {
+		t.Errorf("%s does not start with set -euo pipefail; a failed preflight must not be survived", renderScript)
+	}
+}

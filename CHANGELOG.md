@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`docs/demo/render.sh` renders the demo GIF and refuses to render without JetBrains Mono.** vhs falls back to a serif font with no error when the font is not installed, and a demo GIF shipped that way once. The script exits non-zero when `fc-list` does not list the exact `JetBrains Mono` family, when `fc-list`, `vhs`, `ttyd` or `ffmpeg` is missing, then builds the binary the tape uses and runs `vhs docs/demo/llm-data.tape` from the repository root. `docs/demo/README.md` and `docs/release-checklist.md` now say to run `docs/demo/render.sh` instead of `vhs` directly; the install notes are unchanged.
+
 ### Changed
 
 - **`yaml multiget` follows the same rule as `yaml get`.** `multiget` used to stringify every value from a typed decode, so `--json` gave `"1"` for `1.0`, `"31"` for `0x1F` and `""` for `~`, and TOON quoted every value. It now keeps each value's type and the file's source spelling exactly as `get` does: `--json` gives the number `1.0`, the strings `"0x1F"` and `"0777"`, and `null` for `~`. Even a plain integer such as `42` changes in `--json` and TOON, from the string `"42"` to the number `42`, and `--plain` and `--min` now show the file's spelling (`1.0`) instead of the typed decode's (`1`).

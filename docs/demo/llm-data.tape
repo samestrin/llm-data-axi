@@ -2,8 +2,7 @@
 #
 # Render it from the repository root:
 #
-#     make build
-#     vhs docs/demo/llm-data.tape
+#     docs/demo/render.sh
 #
 # It writes docs/demo/llm-data.gif, the file the README's ## Demo section shows.
 #

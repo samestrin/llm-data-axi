@@ -17,11 +17,12 @@ CI runs the same checks on `main` (`.github/workflows/test.yml`) and fails below
 `docs/demo/llm-data.gif` records `llm-data detect`, `llm-data grep --axi` and `llm-data yaml get`. Re-render it when any of those commands, their output, or the project they run against (`docs/demo/example/`) changed since the GIF was last rendered.
 
 ```bash
-make build
-vhs docs/demo/llm-data.tape
+docs/demo/render.sh
 ```
 
-- [ ] `vhs` is installed with `ttyd` and `ffmpeg` (see `docs/demo/README.md`).
+`render.sh` builds the binary itself (`make build`), refuses to render when `vhs`, `ttyd` or `ffmpeg` is missing, and refuses to render when `fc-list` does not list JetBrains Mono, because vhs would fall back to a serif font and record that.
+
+- [ ] `vhs` is installed with `ttyd` and `ffmpeg`, and JetBrains Mono is installed (see `docs/demo/README.md`).
 - [ ] The render finishes and the session is under 30 seconds.
 - [ ] Every command in it succeeds; no error text in the recording.
 - [ ] The `grep` row fits on one line (it prints paths relative to the example project, so it no longer depends on the checkout path — see `docs/demo/README.md`).
