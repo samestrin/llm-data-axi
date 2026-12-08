@@ -307,3 +307,33 @@ func TestReadmeDocumentationLinksTheCatalogEntry(t *testing.T) {
 		t.Errorf("README.md ## Documentation does not link docs/axi-catalog-entry.yaml")
 	}
 }
+
+// Defends epic 33 T5: setup --uninstall exists, so the README must not keep
+// telling users that setup cannot remove what it wrote. The old Limits
+// sentence must stay gone from the whole file, and the setup bullet in
+// ## Limits must say what --uninstall keeps instead.
+func TestReadmeLimitsDescribeSetupUninstall(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRootDir, "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "does not remove agent configuration") {
+		t.Error("README.md still says setup does not remove agent configuration; setup --uninstall removes it")
+	}
+
+	bullet := ""
+	for _, line := range strings.Split(readmeFileSection(t, "Limits"), "\n") {
+		if strings.HasPrefix(line, "- `setup --uninstall`") {
+			bullet = line
+			break
+		}
+	}
+	if bullet == "" {
+		t.Fatal("README.md ## Limits has no bullet starting with - `setup --uninstall`")
+	}
+	for _, p := range []string{"skipped", "features", "hooks = true"} {
+		if !strings.Contains(bullet, p) {
+			t.Errorf("README.md ## Limits setup bullet does not state %q:\n%s", p, bullet)
+		}
+	}
+}
