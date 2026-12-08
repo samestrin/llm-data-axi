@@ -64,3 +64,16 @@ func TestYAMLMultisetMapFallbackKeepsUntouchedNumbers(t *testing.T) {
 		t.Errorf("file after multiset = %q, want %q; an untouched number was re-typed", string(got), want)
 	}
 }
+
+// Defends the raw-number guardrail: only a valid JSON number is emitted
+// raw, so a value that is not one (a future caller, not today's reader) is
+// refused instead of written as whatever its bytes happen to spell.
+func TestYAMLRawNumberRefusesANonNumber(t *testing.T) {
+	out, err := yamlRawNumber("2.0").MarshalYAML()
+	if err != nil || string(out) != "2.0" {
+		t.Errorf("MarshalYAML(2.0) = %q, %v; want 2.0 with no error", string(out), err)
+	}
+	if _, err := yamlRawNumber("2.0 # not a number").MarshalYAML(); err == nil {
+		t.Error("a non-number was emitted raw; anything but a valid JSON number must be refused")
+	}
+}
