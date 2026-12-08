@@ -216,6 +216,14 @@ Examples:
 						return fmt.Errorf("failed to read config file: %w", err)
 					}
 					oldValue, _ = getValueAtPath(data, key)
+				} else if !os.IsNotExist(err) {
+					// A stat failure that is not the file being absent (a
+					// parent directory the caller cannot search) must not
+					// preview an old value of null: the command cannot
+					// establish whether the file exists, and a preview that
+					// fabricates old state is the false-success shape this
+					// repository refuses everywhere.
+					return fmt.Errorf("failed to stat config file: %w", err)
 				}
 				return outputDryRunPreview(cmd, file, key, oldValue, typedValue, jsonOutput, minOutput)
 			}
@@ -501,8 +509,14 @@ Examples:
 					if readErr != nil {
 						return fmt.Errorf("failed to read config file: %w", readErr)
 					}
-				} else {
+				} else if os.IsNotExist(statErr) {
 					data = make(map[string]interface{})
+				} else {
+					// A stat failure that is not the file being absent must not
+					// become an empty document: the preview would report every
+					// old value as null while the command cannot even establish
+					// whether the file exists.
+					return fmt.Errorf("failed to stat config file: %w", statErr)
 				}
 
 				var changes []dryRunChange
@@ -562,6 +576,10 @@ Examples:
 			}
 
 			if !handled {
+				// Aliases in the decoded document share their anchor's
+				// expansion; detach them so setting through one key cannot
+				// write through another.
+				data = detachYAMLRootMap(data)
 				for i, key := range keys {
 					if err := setValueAtPath(data, key, values[i]); err != nil {
 						return fmt.Errorf("failed to set %s: %w", key, err)

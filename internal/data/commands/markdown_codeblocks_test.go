@@ -344,3 +344,90 @@ func TestMarkdownCodeblocksRejectsAbsolute(t *testing.T) {
 		t.Errorf("--absolute: exit %d, want 2: %q", code, stdout)
 	}
 }
+
+// Defends the published contract against the release-gate round 2 finding:
+// the command help and the v2.2.0 changelog say an indented fence is not a
+// block, but the unanchored llm-tools scan counted a backtick fence inside
+// an indented block. The opening fence must start a line within
+// CommonMark's three leading spaces, so this differs from llm-tools on
+// purpose. The fixture is the issue's: two go blocks, one unlabelled block,
+// one tilde fence, one indented fence and one unclosed fence — 3 blocks,
+// and --language go keeps 2.
+func TestMarkdownCodeblocksIndentedFenceIsNotABlock(t *testing.T) {
+	path := writeMarkdown(t, "indented.md", strings.Join([]string{
+		"```go",
+		"one",
+		"```",
+		"",
+		"```go",
+		"two",
+		"```",
+		"",
+		"```",
+		"three",
+		"```",
+		"",
+		"~~~",
+		"tilde is not a block",
+		"~~~",
+		"",
+		"    ```go",
+		"    an indented fence is inside an indented block,",
+		"    so it is not a code block",
+		"    ```",
+		"",
+		"```go",
+		"unclosed",
+	}, "\n")+"\n")
+
+	r := codeblocksJSON(t, path)
+	want := []MarkdownCodeblock{
+		{Number: 1, Language: "go", Code: "one"},
+		{Number: 2, Language: "go", Code: "two"},
+		{Number: 3, Language: "(no language)", Code: "three"},
+	}
+	if !codeblocksEqual(r.Blocks, want) || r.Total != 3 {
+		t.Fatalf("blocks = %+v total %d, want %+v total 3: the indented, tilde and unclosed fences must not open blocks", r.Blocks, r.Total, want)
+	}
+
+	filtered := codeblocksJSON(t, "--language", "go", path)
+	want = []MarkdownCodeblock{
+		{Number: 1, Language: "go", Code: "one"},
+		{Number: 2, Language: "go", Code: "two"},
+	}
+	if !codeblocksEqual(filtered.Blocks, want) || filtered.Total != 2 {
+		t.Fatalf("--language go: blocks = %+v total %d, want %+v total 2", filtered.Blocks, filtered.Total, want)
+	}
+}
+
+// Defends the 0-to-3 column half of the same contract: a fence indented by
+// one to three spaces still opens a block, so the anchor cannot be widened
+// to "column 0 only" to pass the indented-fence test.
+func TestMarkdownCodeblocksFenceWithinThreeSpacesIsABlock(t *testing.T) {
+	path := writeMarkdown(t, "shallow.md", strings.Join([]string{
+		" ```go",
+		"one space",
+		" ```",
+		"",
+		"  ```go",
+		"two spaces",
+		"  ```",
+		"",
+		"   ```go",
+		"three spaces",
+		"   ```",
+	}, "\n")+"\n")
+
+	// The code keeps the closing fence's leading spaces: the lazy close
+	// ends at the closing backticks wherever they sit on the line, exactly
+	// as llm-tools' unanchored close did.
+	r := codeblocksJSON(t, path)
+	want := []MarkdownCodeblock{
+		{Number: 1, Language: "go", Code: "one space\n "},
+		{Number: 2, Language: "go", Code: "two spaces\n  "},
+		{Number: 3, Language: "go", Code: "three spaces\n   "},
+	}
+	if !codeblocksEqual(r.Blocks, want) || r.Total != 3 {
+		t.Fatalf("blocks = %+v total %d, want %+v total 3: a fence at columns 1 to 3 opens a block", r.Blocks, r.Total, want)
+	}
+}

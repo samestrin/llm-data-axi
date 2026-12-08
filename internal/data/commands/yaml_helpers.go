@@ -146,18 +146,113 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	return data, nil
 }
 
+// detachYAMLContainers returns a copy of value in which no map or slice
+// is shared between two references.
+//
+// readYAMLAsMap resolves every alias of an anchor to the one cached
+// expansion, which is the right shape for a read but the wrong shape for a
+// write: a setValueAtPath through one alias would otherwise mutate the
+// anchor and every other alias of it, and the file write below would
+// persist that change under keys the caller never named. Copying each
+// reference afresh — deliberately without memoisation, so a shared DAG
+// becomes independent containers — is what breaks the sharing. The copy
+// costs the size of the document, which these paths are about to rewrite
+// from scratch anyway.
+func detachYAMLContainers(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		copied := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			copied[key] = detachYAMLContainers(item)
+		}
+		return copied
+	case []interface{}:
+		copied := make([]interface{}, len(v))
+		for i, item := range v {
+			copied[i] = detachYAMLContainers(item)
+		}
+		return copied
+	default:
+		return v
+	}
+}
+
+// detachYAMLRootMap is detachYAMLContainers for the document root, which
+// readYAMLAsMap has already established is a mapping.
+func detachYAMLRootMap(data map[string]interface{}) map[string]interface{} {
+	return detachYAMLContainers(data).(map[string]interface{})
+}
+
 // yamlASTValue retains untagged scalar source tokens in maps and sequences.
 // JSON numbers become json.Number (whose marshaler keeps their exact spelling),
 // YAML-only numeric forms become a marked yamlOnlyNumber, and other plain
 // scalars become strings.
-func yamlASTValue(node ast.Node) (interface{}, error) {
-	return yamlASTValueWithAnchors(node, make(map[string]ast.Node))
+//
+// yamlAnchorTracker follows the anchors of one read. Aliases are resolved
+// by walking the anchored node, so the walk needs two more facts than the
+// anchor table itself: which anchors are currently being expanded, so a
+// self-recursive alias such as `a: &a {b: *a}` is cut off instead of
+// recursing until the stack is exhausted, and which anchors have finished
+// expanding, so a chain that aliases an earlier anchor twice at every level
+// (`a: &a [_]`, `b: &b [*a,*a]`, `c: &c [*b,*b]`, ...) reuses one expansion
+// per anchor instead of exponentially re-walking the whole chain.
+type yamlAnchorTracker struct {
+	anchors   map[string]ast.Node
+	resolved  map[string]interface{}
+	resolving map[string]int
 }
 
-func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interface{}, error) {
+// expandAnchor walks node as anchor name's definition and records the
+// finished expansion for reuse by later aliases. A later definition of the
+// same name overwrites the record, so an alias after it resolves to the
+// newer expansion; the exception is a redefinition that is itself still
+// being expanded, which resolveAlias's in-progress guard cuts off to nil
+// rather than letting a `*name` inside it see the stale earlier record.
+func (t *yamlAnchorTracker) expandAnchor(name string, node ast.Node) (interface{}, error) {
+	t.resolving[name]++
+	value, err := yamlASTValueTracked(node, t)
+	t.resolving[name]--
+	if err != nil {
+		return nil, err
+	}
+	t.resolved[name] = value
+	return value, nil
+}
+
+// resolveAlias returns the value the alias names. An anchor whose expansion
+// is still on the stack resolves to nil, the same cut-off goccy's own typed
+// decoder applies to a self-recursive alias, so `a: &a {b: *a}` reads as
+// {a: {b: null}} rather than walking `a` inside `a` forever. The
+// in-progress guard is checked before the completed cache: a redefinition
+// such as `first: &x old` then `second: &x {self: *x}` would otherwise
+// resolve the inner `*x` to the stale `old` recorded from `first`, when
+// the cut-off requires the same nil a self-recursive alias gets.
+func (t *yamlAnchorTracker) resolveAlias(name string) (interface{}, error) {
+	if t.resolving[name] > 0 {
+		return nil, nil
+	}
+	if value, done := t.resolved[name]; done {
+		return value, nil
+	}
+	node, defined := t.anchors[name]
+	if !defined {
+		return nil, fmt.Errorf("cannot find anchor by alias name %s", name)
+	}
+	return t.expandAnchor(name, node)
+}
+
+func yamlASTValue(node ast.Node) (interface{}, error) {
+	return yamlASTValueTracked(node, &yamlAnchorTracker{
+		anchors:   make(map[string]ast.Node),
+		resolved:  make(map[string]interface{}),
+		resolving: make(map[string]int),
+	})
+}
+
+func yamlASTValueTracked(node ast.Node, t *yamlAnchorTracker) (interface{}, error) {
 	switch n := node.(type) {
 	case *ast.DocumentNode:
-		return yamlASTValueWithAnchors(n.Body, anchors)
+		return yamlASTValueTracked(n.Body, t)
 	case *ast.MappingNode:
 		result := make(map[string]interface{}, len(n.Values))
 		var merges []ast.Node
@@ -166,27 +261,30 @@ func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interf
 				merges = append(merges, entry.Value)
 				continue
 			}
-			key := entry.Key.String()
-			if scalar, ok := entry.Key.(*ast.StringNode); ok {
-				key = fmt.Sprint(scalar.GetValue())
+			key, keyErr := yamlMappingKeyString(entry.Key, t)
+			if keyErr != nil {
+				return nil, keyErr
 			}
 			// A repeated explicit key must not overwrite the earlier
 			// definition: the typed decode this reader replaced failed the
 			// whole read on a duplicate, and last-write-wins hides the first
-			// value behind a successful result. Merge keys are collected
-			// separately below, so an explicit key and a merge of the same
-			// name are still the override YAML defines, not a duplicate.
+			// value behind a successful result. The keys are compared after
+			// decoding, so a tagged key such as `!!str a` counts as the same
+			// key as the plain `a` beside it, the way the typed decoder's
+			// duplicate check did. Merge keys are collected separately below,
+			// so an explicit key and a merge of the same name are still the
+			// override YAML defines, not a duplicate.
 			if _, exists := result[key]; exists {
 				return nil, fmt.Errorf("mapping key %q already defined", key)
 			}
-			value, err := yamlASTValueWithAnchors(entry.Value, anchors)
+			value, err := yamlASTValueTracked(entry.Value, t)
 			if err != nil {
 				return nil, err
 			}
 			result[key] = value
 		}
 		for _, merge := range merges {
-			value, err := yamlASTValueWithAnchors(merge, anchors)
+			value, err := yamlASTValueTracked(merge, t)
 			if err != nil {
 				return nil, err
 			}
@@ -198,7 +296,7 @@ func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interf
 	case *ast.SequenceNode:
 		result := make([]interface{}, len(n.Values))
 		for i, item := range n.Values {
-			value, err := yamlASTValueWithAnchors(item, anchors)
+			value, err := yamlASTValueTracked(item, t)
 			if err != nil {
 				return nil, err
 			}
@@ -206,17 +304,13 @@ func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interf
 		}
 		return result, nil
 	case *ast.AnchorNode:
-		anchors[n.Name.GetToken().Value] = n.Value
-		return yamlASTValueWithAnchors(n.Value, anchors)
+		name := n.Name.GetToken().Value
+		t.anchors[name] = n.Value
+		return t.expandAnchor(name, n.Value)
 	case *ast.AliasNode:
-		name := n.Value.GetToken().Value
-		value := anchors[name]
-		if value == nil {
-			return nil, fmt.Errorf("cannot find anchor by alias name %s", name)
-		}
-		return yamlASTValueWithAnchors(value, anchors)
+		return t.resolveAlias(n.Value.GetToken().Value)
 	case *ast.TagNode:
-		value, err := yamlASTValueWithAnchors(n.Value, anchors)
+		value, err := yamlASTValueTracked(n.Value, t)
 		if err != nil {
 			return nil, err
 		}
@@ -227,6 +321,59 @@ func yamlASTValueWithAnchors(node ast.Node, anchors map[string]ast.Node) (interf
 		return yamlScalarValue(n), nil
 	default:
 		return nil, fmt.Errorf("unsupported YAML node %T", node)
+	}
+}
+
+// yamlMappingKeyString decodes a mapping key to the string the mapping is
+// keyed by. A plain string key keeps its source spelling, but a key written
+// in syntax the plain string branch cannot see — an explicit `?` key, a
+// tagged key such as `!!str "explicit"`, an anchored key, or an alias key
+// such as `? *a` — must be decoded to its YAML value the way the typed
+// decoder this reader replaced keyed its maps, or the mapping is stored
+// under its source text (`!!str "explicit"`, `? *a`) and `yaml get explicit`
+// reports key-not-found for a document that defines the key.
+func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
+	switch n := node.(type) {
+	case *ast.MappingKeyNode:
+		return yamlMappingKeyString(n.Value, t)
+	case *ast.StringNode:
+		return fmt.Sprint(n.GetValue()), nil
+	case *ast.TagNode, *ast.AnchorNode, *ast.AliasNode:
+		value, err := yamlASTValueTracked(node, t)
+		if err != nil {
+			return "", err
+		}
+		return yamlMappingKeyText(value, node)
+	default:
+		return node.String(), nil
+	}
+}
+
+// yamlMappingKeyText converts a decoded key value to the string a
+// map[string]interface{} is keyed by. Null, numbers and bools are valid
+// mapping keys, so they are stringified the way the typed decoder this
+// reader replaced keyed them: nil reads as `null`, the spelling a plain
+// `? ~` key already reads as, and numbers and bools keep their value. A
+// mapping or a sequence is refused — the typed decoder refused those too
+// ("found an invalid key for this map") — rather than stringified into a
+// key no YAML caller would type.
+func yamlMappingKeyText(value interface{}, node ast.Node) (string, error) {
+	invalid := func() (string, error) {
+		return "", fmt.Errorf("mapping key %s is not a string", node.String())
+	}
+	switch v := value.(type) {
+	case nil:
+		return "null", nil
+	case string:
+		return v, nil
+	case json.Number:
+		return v.String(), nil
+	case yamlOnlyNumber:
+		return string(v), nil
+	case bool, int64, uint64, float64, time.Time:
+		return fmt.Sprint(v), nil
+	default:
+		return invalid()
 	}
 }
 
@@ -1067,6 +1214,9 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 	if mapErr != nil {
 		return mapErr
 	}
+	// Aliases in the decoded document share their anchor's expansion; detach
+	// them so setting through one key cannot write through another.
+	data = detachYAMLRootMap(data)
 	if setErr := setValueAtPath(data, dotPath, value); setErr != nil {
 		return setErr
 	}

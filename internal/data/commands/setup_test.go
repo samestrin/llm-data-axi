@@ -1071,7 +1071,7 @@ func TestSetupUninstallRestoresPreSetupFixture(t *testing.T) {
 	for _, want := range []string{
 		"wrote " + filepath.Join(".claude", "settings.json"),
 		"wrote " + filepath.Join(".codex", "hooks.json"),
-		"unchanged " + filepath.Join(".codex", "config.toml"),
+		"skipped " + filepath.Join(".codex", "config.toml"),
 		"removed " + filepath.Join(".claude", "skills", "llm-data", "SKILL.md"),
 		"removed " + openCodePluginRel,
 	} {
@@ -1083,6 +1083,56 @@ func TestSetupUninstallRestoresPreSetupFixture(t *testing.T) {
 		if !strings.Contains(out, "skipped") || !strings.Contains(out, foreign) {
 			t.Errorf("uninstall output does not list foreign hook %q as skipped:\n%s", foreign, out)
 		}
+	}
+}
+
+// Defends Codex feature ownership: setup may have enabled features.hooks, but
+// uninstall cannot know that it did, so it leaves the config byte-identical and
+// reports the retained setting as skipped whether or not a foreign hook remains.
+func TestSetupUninstallCodexFeatureIsRetainedAndSkipped(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		hooksBefore string
+	}{
+		{name: "no foreign hook"},
+		{name: "foreign hook remains", hooksBefore: `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo codex"}]}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := setupEnv(t)
+			if tc.hooksBefore != "" {
+				writeProjectFile(t, codexHooksPath(project), tc.hooksBefore)
+			}
+			configBefore := "model = \"o3\" # keep this comment\n"
+			writeProjectFile(t, codexConfigPath(project), configBefore)
+			if _, err := runSetupCmd(t, "--path", project, "--target", "codex"); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+
+			out, err := runSetupCmd(t, "--path", project, "--target", "codex", "--uninstall", "--json")
+			if err != nil {
+				t.Fatalf("setup --uninstall: %v", err)
+			}
+			configWant := "model = \"o3\" # keep this comment\n\n[features]\nhooks = true\n"
+			if got := string(readFile(t, codexConfigPath(project))); got != configWant {
+				t.Errorf("config.toml changed:\ngot:\n%s\nwant:\n%s", got, configWant)
+			}
+			var res SetupResult
+			if err := json.Unmarshal([]byte(out), &res); err != nil {
+				t.Fatalf("--json output is not JSON: %v\n%s", err, out)
+			}
+			var config *SetupFile
+			for i := range res.Files {
+				if res.Files[i].Path == filepath.Join(".codex", "config.toml") {
+					config = &res.Files[i]
+				}
+			}
+			if config == nil {
+				t.Fatalf("uninstall result omits config.toml: %+v", res.Files)
+			}
+			if config.Status != "skipped" || !strings.Contains(config.Reason, "features.hooks") || !strings.Contains(config.Reason, "ownership") {
+				t.Errorf("config.toml outcome = %+v, want skipped with features.hooks ownership reason", *config)
+			}
+		})
 	}
 }
 
@@ -1478,5 +1528,32 @@ func TestSetupUninstallSecondRunJSONChangedFalse(t *testing.T) {
 	}
 	if res.Changed {
 		t.Errorf("second uninstall changed=true with files %+v", res.Files)
+	}
+}
+
+// Defends setup --help describing --uninstall (epic 33). The flag list alone
+// names it, so the description and examples above "Flags:" are checked on
+// their own: help that only lists the flag tells a caller nothing about what
+// uninstall removes, what it keeps, or that --dry-run previews it.
+func TestSetupHelpDescribesUninstall(t *testing.T) {
+	code, stdout, _ := runCLI(t, "setup", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %q", code, stdout)
+	}
+	body, flags, ok := strings.Cut(stdout, "\nFlags:")
+	if !ok {
+		t.Fatalf("want a Flags: section in --help, got %q", stdout)
+	}
+	if !strings.Contains(flags, "--uninstall") {
+		t.Errorf("want the flag list to name --uninstall, got %q", flags)
+	}
+	for _, want := range []string{
+		"With --uninstall,",
+		"llm-data setup --uninstall\n",
+		"llm-data setup --uninstall --dry-run",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("want the help above Flags: to contain %q, got %q", want, body)
+		}
 	}
 }
