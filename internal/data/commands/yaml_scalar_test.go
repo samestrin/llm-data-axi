@@ -308,7 +308,10 @@ func TestYAMLASTValueDocumentAndUnsupportedNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]interface{}{"value": "0x1F"}
+	// The value is the marked yamlOnlyNumber, not the plain string it used
+	// to be: the write path needs the mark to keep 0x1F a number, while
+	// reads still print the bare spelling.
+	want := map[string]interface{}{"value": yamlOnlyNumber("0x1F")}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("document value = %#v, want %#v", got, want)
 	}
@@ -449,6 +452,45 @@ func TestYAMLApplyTagRejectsInvalidStandardTagValues(t *testing.T) {
 				t.Error("invalid tagged value returned no error")
 			}
 		})
+	}
+}
+
+// Defends tagged block scalars: yamlTagScalarText used to fall into its
+// generic ScalarNode case for a LiteralNode and return the block indicator
+// token ("|"), so `value: !!binary |\n  aGVsbG8=` failed with a base64
+// error on YAML the typed decoder decodes to []byte("hello") with no error.
+// The same shape under !!float and !!timestamp is valid YAML too.
+func TestYAMLGetBlockScalarStandardTags(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "binary", content: "value: !!binary |\n  aGVsbG8=\n", want: `"aGVsbG8="`},
+		{name: "binary without padding", content: "value: !!binary |\n  aGVsbG8\n", want: `"aGVsbG8="`},
+		{name: "float", content: "value: !!float |\n  1.0\n", want: "1"},
+		{name: "timestamp", content: "value: !!timestamp |\n  2001-12-14\n", want: `"2001-12-14T00:00:00Z"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			got := runYAMLScalar(t, file, "--json")
+			want := `{"key":"value","value":` + tc.want + "}\n"
+			if got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Defends the zero timestamp: 0001-01-01 is a valid timestamp that parses to
+// Go's zero time, which yamlDecodeTimestamp used to mistake for a parse
+// failure and reject with exit 1.
+func TestYAMLGetZeroTimestamp(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "value: !!timestamp 0001-01-01\n")
+	got := runYAMLScalar(t, file, "--json")
+	want := `{"key":"value","value":"0001-01-01T00:00:00Z"}` + "\n"
+	if got != want {
+		t.Errorf("output = %q, want %q; a valid zero timestamp was rejected", got, want)
 	}
 }
 

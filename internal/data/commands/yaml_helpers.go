@@ -148,7 +148,8 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 
 // yamlASTValue retains untagged scalar source tokens in maps and sequences.
 // JSON numbers become json.Number (whose marshaler keeps their exact spelling),
-// while YAML-only numeric forms and other plain scalars become strings.
+// YAML-only numeric forms become a marked yamlOnlyNumber, and other plain
+// scalars become strings.
 func yamlASTValue(node ast.Node) (interface{}, error) {
 	return yamlASTValueWithAnchors(node, make(map[string]ast.Node))
 }
@@ -276,6 +277,7 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!int value is not a scalar")
 		}
+		text = strings.TrimSpace(text)
 		var signed int64
 		if err := yaml.Unmarshal([]byte(text), &signed); err == nil {
 			return signed, nil
@@ -310,6 +312,7 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!float value is not a scalar")
 		}
+		text = strings.TrimSpace(text)
 		var f float64
 		if err := yaml.Unmarshal([]byte(text), &f); err != nil {
 			return nil, fmt.Errorf("invalid !!float value %s: %w", node.Value.String(), err)
@@ -320,6 +323,7 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!binary value is not a scalar")
 		}
+		text = strings.TrimSpace(text)
 		decoded, err := yamlDecodeBinary(text)
 		if err != nil {
 			return nil, fmt.Errorf("invalid !!binary value %s: %w", node.Value.String(), err)
@@ -330,6 +334,7 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!timestamp value is not a scalar")
 		}
+		text = strings.TrimSpace(text)
 		ts, err := yamlDecodeTimestamp(text)
 		if err != nil {
 			return nil, fmt.Errorf("invalid !!timestamp value %s: %w", node.Value.String(), err)
@@ -354,23 +359,44 @@ func yamlDecodeBinary(text string) ([]byte, error) {
 	return base64.RawStdEncoding.DecodeString(text)
 }
 
-// yamlDecodeTimestamp decodes a !!timestamp scalar the way the previous
-// typed decoder did. A text goccy cannot parse comes back as the zero time
-// with no error, which would read as the year 1 rather than a failure, so
-// the zero time is refused here.
+// yamlDecodeTimestamp decodes a !!timestamp scalar with the same layouts
+// goccy's typed decoder accepts. A parse failure must be told apart from a
+// successfully parsed zero timestamp: 0001-01-01 is a valid timestamp that
+// parses to Go's zero time, and goccy's own decode of unparseable text also
+// returns the zero time with no error, so IsZero() cannot be the sentinel —
+// the zero timestamp was refused as invalid.
+var yamlTimestampFormats = []string{
+	"2006-1-2T15:4:5.999999999Z07:00", // RFC3339Nano with short date fields.
+	"2006-1-2t15:4:5.999999999Z07:00", // RFC3339Nano with short date fields and lower-case "t".
+	"2006-1-2 15:4:5.999999999",       // space separated with no time zone.
+	"2006-1-2",                        // date only.
+}
+
 func yamlDecodeTimestamp(text string) (time.Time, error) {
-	var ts time.Time
-	if err := yaml.Unmarshal([]byte("!!timestamp "+text), &ts); err != nil {
-		return time.Time{}, err
+	for _, format := range yamlTimestampFormats {
+		if ts, err := time.Parse(format, text); err == nil {
+			return ts, nil
+		}
 	}
-	if ts.IsZero() {
-		return time.Time{}, fmt.Errorf("%q is not a timestamp", text)
-	}
-	return ts, nil
+	return time.Time{}, fmt.Errorf("%q is not a timestamp", text)
 }
 
 func yamlTagScalarText(node ast.Node) (string, bool) {
 	switch n := node.(type) {
+	case *ast.LiteralNode:
+		// A tagged block scalar's text is the literal's content. LiteralNode
+		// also satisfies ScalarNode, so without this case the generic branch
+		// below matched it and returned the block indicator token ("|"),
+		// which made `!!binary |` fail with a base64 error on YAML the typed
+		// decoder accepts. The content keeps its newlines: only the tag
+		// branches that parse it trim what their parser needs.
+		if n.Value == nil {
+			return "", false
+		}
+		if text, ok := n.Value.GetValue().(string); ok {
+			return text, true
+		}
+		return "", false
 	case *ast.StringNode:
 		if n.GetToken().Type == token.SingleQuoteType || n.GetToken().Type == token.DoubleQuoteType {
 			return fmt.Sprint(n.GetValue()), true
@@ -538,6 +564,16 @@ func yamlScalarValue(node ast.ScalarNode) interface{} {
 	if err := json.Unmarshal([]byte(raw), &number); err == nil {
 		return number
 	}
+	// A number YAML can spell and JSON cannot (0x1F, 0777, 0b1010, 1_000,
+	// .5): goccy's parser typed the token as a number, so it is marked. Reads
+	// print the bare spelling exactly as the string it replaced printed, while
+	// the write path marshals the raw token so the file keeps the number it
+	// held instead of a quoted string. A plain scalar the parser did not type
+	// as a number (0180, which is not valid octal) stays a string.
+	switch node.(type) {
+	case *ast.IntegerNode, *ast.FloatNode:
+		return yamlOnlyNumber(raw)
+	}
 	return raw
 }
 
@@ -559,9 +595,52 @@ func (n yamlRawNumber) MarshalYAML() ([]byte, error) {
 	return []byte(raw), nil
 }
 
+// yamlOnlyNumber is a scalar the reader knows is a YAML number whose
+// spelling JSON cannot represent: 0x1F, 0777, 0b1010, 1_000, .5. Reads print
+// the bare spelling — a JSON document has no number form for these bytes, so
+// they cross to --json and TOON exactly as the string they replaced did —
+// while the write path marshals the raw token so the file keeps the number it
+// held: writing it as a quoted string re-typed a number the file already had
+// while the command reported success. Only a spelling YAML itself reads as a
+// number is emitted raw: the value came from the reader's own marked token,
+// but anything else that ever lands here is refused rather than written as
+// whatever its bytes happen to spell.
+type yamlOnlyNumber string
+
+func (n yamlOnlyNumber) MarshalYAML() ([]byte, error) {
+	raw := string(n)
+	if !yamlIsNumberScalar(raw) {
+		return nil, fmt.Errorf("YAML value %q is not a number", raw)
+	}
+	return []byte(raw), nil
+}
+
+// yamlIsNumberScalar reports whether raw is, in its entirety, a scalar
+// goccy's parser types as a number — the same classification the reader
+// uses to mark a yamlOnlyNumber, so a hex, octal, binary, underscored or
+// leading-dot spelling is a number here and "0180", "true", a comment or
+// any other trailing text are not.
+func yamlIsNumberScalar(raw string) bool {
+	file, err := parser.ParseBytes([]byte(raw), 0)
+	if err != nil || len(file.Docs) == 0 || file.Docs[0].Body == nil {
+		return false
+	}
+	body := file.Docs[0].Body
+	switch body.(type) {
+	case *ast.IntegerNode, *ast.FloatNode:
+	default:
+		return false
+	}
+	// The number the parser read must be the whole of raw: a comment or any
+	// other trailing text parses fine above, but only raw's own bytes are
+	// written out, so they must be exactly what YAML read as the number.
+	return body.GetToken().Value == raw
+}
+
 // yamlWriteNumbers converts every json.Number in a value read by
 // readYAMLAsMap into a yamlRawNumber, recursively, so writeYAMLFile rewrites
-// untouched numbers as numbers with the spelling the file gave them.
+// untouched numbers as numbers with the spelling the file gave them. A
+// yamlOnlyNumber already marshals its own raw token, so it crosses as is.
 func yamlWriteNumbers(value interface{}) interface{} {
 	switch v := value.(type) {
 	case json.Number:
