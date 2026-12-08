@@ -4,15 +4,16 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-08
 
 ### Added
 
-- **`docs/demo/render.sh` renders the demo GIF and refuses to render without JetBrains Mono.** vhs falls back to a serif font with no error when the font is not installed, and a demo GIF shipped that way once. The script exits non-zero when `fc-list` does not list the exact `JetBrains Mono` family, when `fc-list`, `vhs`, `ttyd` or `ffmpeg` is missing, then builds the binary the tape uses and runs `vhs docs/demo/llm-data.tape` from the repository root. `docs/demo/README.md` and `docs/release-checklist.md` now say to run `docs/demo/render.sh` instead of `vhs` directly; the install notes are unchanged.
+- **`docs/demo/render.sh` renders the demo GIF and refuses to render without JetBrains Mono.** vhs falls back to a serif font with no error when the font is not installed, and a demo GIF shipped that way once. The committed GIF now uses JetBrains Mono. The script exits non-zero when `fc-list` does not list the exact `JetBrains Mono` family, when `fc-list`, `vhs`, `ttyd` or `ffmpeg` is missing, then builds the binary the tape uses and runs `vhs docs/demo/llm-data.tape` from the repository root. `docs/demo/README.md` and `docs/release-checklist.md` now say to run `docs/demo/render.sh` instead of `vhs` directly; the install notes are unchanged.
 - **`markdown codeblocks` is a new subcommand, with an MCP tool.** It lists the fenced code blocks of a markdown file with each block's number, language and code, restoring the one markdown subcommand llm-tools had that llm-data did not: the scan is llm-tools' own, so only a triple-backtick fence whose info string is a bare word opens a block, it ends at the first closing fence, and a tilde fence, an indented fence or an unclosed one is not a block. `--language` keeps only the blocks whose fence names that language (case-insensitive) and renumbers what it keeps; `--list` drops the code and keeps each block's number and language. Output follows the repo's contract: TOON by default with `--json`, `--plain` and `--min`, `blocks: []` and `total: 0` stated on a file with none, and the same error and exit-code rules as the other markdown subcommands. The MCP server exposes `markdown_codeblocks`, for 26 tools.
 
 ### Changed
 
+- **The release documentation and measurements name v2.2.0.** The README install examples and the Agent Skill's Go install and single-command examples pin v2.2.0. The performance and token results were regenerated from the release candidate, and the AXI audit citations and catalog token figures were re-checked. Documentation only.
 - **`yaml multiget` follows the same rule as `yaml get`.** `multiget` used to stringify every value from a typed decode, so `--json` gave `"1"` for `1.0`, `"31"` for `0x1F` and `""` for `~`, and TOON quoted every value. It now keeps each value's type and the file's source spelling exactly as `get` does: `--json` gives the number `1.0`, the strings `"0x1F"` and `"0777"`, and `null` for `~`. Even a plain integer such as `42` changes in `--json` and TOON, from the string `"42"` to the number `42`, and `--plain` and `--min` now show the file's spelling (`1.0`) instead of the typed decode's (`1`).
 
 ### Fixed
