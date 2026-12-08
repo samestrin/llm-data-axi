@@ -29,8 +29,13 @@ fi
 # separated by commas, so split on commas before comparing. The comparison is
 # exact: a variant such as "JetBrains Mono ExtraBold" is a different family, and
 # matching it would pass the check while vhs still renders with different
-# metrics.
-if ! fc-list : family | tr ',' '\n' | grep -qxF "$FONT"; then
+# metrics. The whole family list is collected before any match is attempted:
+# piping straight into `grep -q` lets grep exit at the first match, tr then
+# dies of SIGPIPE, and under pipefail the script would report the font missing
+# on a machine with more families than a pipe buffer holds. That is the exact
+# lie this script exists to prevent, so nothing here may exit early.
+families="$(fc-list : family | tr ',' '\n')"
+if ! grep -qxF "$FONT" <<<"$families"; then
 	fail "$FONT is not installed (fc-list does not list it); vhs would fall back to a serif font and record that. Install $FONT, then re-run docs/demo/render.sh"
 fi
 

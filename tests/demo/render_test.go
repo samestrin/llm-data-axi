@@ -1,6 +1,7 @@
 package demo
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,12 @@ func prepareStubs(t *testing.T, fcList []string, missing ...string) stubDir {
 	writeStub(t, bin, "vhs", "#!/bin/sh\necho \"vhs $*\" > \"$VHS_MARKER\"\nexit 0\n")
 	writeStub(t, bin, "ttyd", "#!/bin/sh\nexit 0\n")
 	writeStub(t, bin, "ffmpeg", "#!/bin/sh\nexit 0\n")
+	// make is stubbed too, so the success-path test can run the whole script
+	// with the real Makefile never invoked: the test PATH carries no Go
+	// toolchain, and a real `make build` would fail there for a reason that
+	// has nothing to do with what these tests defend. Every preflight failure
+	// happens before make runs, so stubbing it changes nothing for them.
+	writeStub(t, bin, "make", "#!/bin/sh\nexit 0\n")
 	if fcList != nil {
 		writeStub(t, bin, "fc-list", "#!/bin/sh\ncat <<'EOF'\n"+strings.Join(fcList, "\n")+"\nEOF\n")
 	}
@@ -160,6 +167,49 @@ func TestRenderScriptRefusesWhenARecordingToolIsMissing(t *testing.T) {
 				t.Errorf("render.sh invoked vhs without %s installed", tool)
 			}
 		})
+	}
+}
+
+// manyFamilies returns a family list that starts with the font and continues
+// past what a pipe can buffer: Linux pipes hold 64 KiB and macOS only 16 KiB,
+// and the demo is rendered on both. The first SIGPIPE version of this script
+// matched the font in a pipeline ending in `grep -q`: grep exited at the first
+// match, upstream tr died of SIGPIPE, and pipefail turned exit 141 into
+// "$FONT is not installed" — an untrue failure on any font-rich machine. A
+// small list here would let that bug pass, so the list must overflow the
+// largest pipe buffer the script can meet.
+func manyFamilies(t *testing.T) []string {
+	t.Helper()
+	families := []string{"JetBrains Mono"}
+	var b strings.Builder
+	b.WriteString("JetBrains Mono\n")
+	for i := 0; b.Len() <= 128<<10; i++ {
+		family := fmt.Sprintf("A Font Family %d", i)
+		families = append(families, family)
+		b.WriteString(family)
+		b.WriteByte('\n')
+	}
+	return families
+}
+
+// The success path: the font is listed (first, followed by more families than
+// a pipe buffer holds) and every tool is present, so the script must build and
+// hand off to vhs — exit 0, with the marker proving vhs actually ran.
+func TestRenderScriptBuildsAndRunsVhsWhenEverythingIsPresent(t *testing.T) {
+	st := prepareStubs(t, manyFamilies(t))
+	out, err := runRenderScript(t, st)
+	if err != nil {
+		t.Fatalf("render.sh exited non-zero with the font and all tools present:\n%s", out)
+	}
+	if !vhsRan(t, st) {
+		t.Errorf("render.sh exited 0 without invoking vhs; the success path must reach vhs:\n%s", out)
+	}
+	marker, err := os.ReadFile(st.marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(marker), "docs/demo/llm-data.tape") {
+		t.Errorf("vhs was not run on the tape from the repository root:\n%s", marker)
 	}
 }
 
