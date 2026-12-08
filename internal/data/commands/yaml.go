@@ -208,10 +208,14 @@ Examples:
 				var oldValue interface{}
 				if _, err := os.Stat(file); err == nil {
 					// No lock: a dry run writes nothing, not even a lock file.
+					// A read failure is an error, not a preview of a key that
+					// reads as not set: the old value would be reported as null
+					// while the file could not be read at all.
 					data, err := readYAMLAsMap(file)
-					if err == nil {
-						oldValue, _ = getValueAtPath(data, key)
+					if err != nil {
+						return fmt.Errorf("failed to read config file: %w", err)
 					}
+					oldValue, _ = getValueAtPath(data, key)
 				}
 				return outputDryRunPreview(cmd, file, key, oldValue, typedValue, jsonOutput, minOutput)
 			}

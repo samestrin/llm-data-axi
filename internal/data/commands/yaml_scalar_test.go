@@ -47,6 +47,8 @@ var yamlScalarSpellings = []struct {
 	{name: "exponent", spelling: "1e3", toon: "1e3", json: "1e3", plain: "1e3"},
 	{name: "above two to fifty three", spelling: "9007199254740993", toon: `"9007199254740993"`, json: "9007199254740993", plain: "9007199254740993"},
 	{name: "unsigned integer above signed maximum", spelling: "18446744073709551615", toon: `"18446744073709551615"`, json: "18446744073709551615", plain: "18446744073709551615"},
+	{name: "integer above unsigned maximum", spelling: "18446744073709551616", toon: `"18446744073709551616"`, json: "18446744073709551616", plain: "18446744073709551616"},
+	{name: "integer below signed minimum", spelling: "-9223372036854775809", toon: `"-9223372036854775809"`, json: "-9223372036854775809", plain: "-9223372036854775809"},
 	{name: "YAML yes", spelling: "yes", toon: "yes", json: `"yes"`, plain: "yes"},
 	{name: "YAML no", spelling: "no", toon: "no", json: `"no"`, plain: "no"},
 	{name: "null tilde", spelling: "~", toon: "null", json: "null", plain: ""},
@@ -249,6 +251,11 @@ func TestYAMLGetExplicitTags(t *testing.T) {
 		{name: "integer", spelling: `!!int "123"`, want: "123"},
 		{name: "plain integer", spelling: "!!int 123", want: "123"},
 		{name: "unsigned integer", spelling: `!!int "18446744073709551615"`, want: "18446744073709551615"},
+		{name: "float", spelling: "!!float 1.0", want: "1"},
+		{name: "float with fraction", spelling: "!!float 1.5", want: "1.5"},
+		{name: "binary", spelling: "!!binary aGVsbG8=", want: `"aGVsbG8="`},
+		{name: "timestamp", spelling: "!!timestamp 2001-12-14", want: `"2001-12-14T00:00:00Z"`},
+		{name: "custom tag", spelling: "!Foo 123", want: "123"},
 		{name: "sequence", spelling: "!!seq [1.0]", want: "[1.0]"},
 		{name: "boolean", spelling: `!!bool "true"`, want: "true"},
 		{name: "null", spelling: `!!null ""`, want: "null"},
@@ -391,6 +398,110 @@ func TestYAMLGetTaggedBlockAndMappingTOON(t *testing.T) {
 	})
 }
 
+// Defends the tags the dispatcher does not special-case. The typed decoder
+// this reader replaced accepted !!float, !!binary and !!timestamp, and left a
+// custom tag's value unwrapped; the release-gate audit found the dispatcher
+// refusing all of them ("unsupported YAML tag !!float"), which rejects valid
+// YAML on every reader: get, multiget, dry runs and the write fallbacks.
+// !!binary decodes to bytes (JSON quotes them as base64), an unpadded
+// !!binary still decodes, and garbage in any of the three is an error rather
+// than a silently zero value.
+func TestYAMLGetRemainingStandardTags(t *testing.T) {
+	cases := []struct {
+		name     string
+		spelling string
+		want     string
+	}{
+		{name: "binary without padding", spelling: "!!binary aGVsbG8", want: `"aGVsbG8="`},
+		{name: "timestamp with time", spelling: "!!timestamp 2001-12-14T21:59:43.10-05:00", want: `"2001-12-14T21:59:43.1-05:00"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
+			got := runYAMLScalar(t, file, "--json")
+			want := `{"key":"value","value":` + tc.want + "}\n"
+			if got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Defends the tag decoders against false successes: an invalid !!float,
+// !!binary or !!timestamp text must be an error, because goccy's own decode
+// of the same text yields a zero value with no error and the caller would
+// read that as data.
+func TestYAMLApplyTagRejectsInvalidStandardTagValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "float", content: "value: !!float nope\n"},
+		{name: "binary", content: "value: !!binary $$$\n"},
+		{name: "timestamp", content: "value: !!timestamp nope\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := yamlASTValue(file.Docs[0]); err == nil {
+				t.Error("invalid tagged value returned no error")
+			}
+		})
+	}
+}
+
+// Defends the unwrapping default: a custom tag on a container or a literal
+// returns the value the traversal already decoded, never an error.
+func TestYAMLApplyTagUnwrapsCustomTags(t *testing.T) {
+	mapping := map[string]interface{}{"a": json.Number("1.0")}
+	for _, tag := range []string{"!Foo", "!!python/none", "!!value"} {
+		t.Run(tag, func(t *testing.T) {
+			got, err := yamlApplyTag(tag, &ast.TagNode{Value: &ast.MappingNode{}}, mapping)
+			if err != nil {
+				t.Fatalf("custom tag %s was refused: %v", tag, err)
+			}
+			if !reflect.DeepEqual(got, mapping) {
+				t.Errorf("custom tag %s returned %#v, want the unwrapped value %#v", tag, got, mapping)
+			}
+		})
+	}
+}
+
+// Defends the TOON integer boundary at every magnitude: README says a YAML
+// value whose digit string is above 2^53 prints in TOON as a quoted string
+// holding every digit. uint64 max was quoted while uint64 max + 1 was not
+// (both machine parses fail there and the old helper took that as "safe").
+// The cases beyond int64 and uint64 must stay quoted — and must not lose
+// their digits to the encoder's float64 path — including nested values.
+func TestYAMLGetTOONQuotesIntegersBeyondMachineRange(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "uint64 max", value: "18446744073709551615", want: `"18446744073709551615"`},
+		{name: "uint64 max plus one", value: "18446744073709551616", want: `"18446744073709551616"`},
+		{name: "int64 min minus one", value: "-9223372036854775809", want: `"-9223372036854775809"`},
+		{name: "far above uint64", value: "170141183460469231731687303715884105727", want: `"170141183460469231731687303715884105727"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.value+"\n")
+			if got := runYAMLScalar(t, file); got != "key: value\nvalue: "+tc.want+"\n" {
+				t.Errorf("TOON output = %q, want value %s quoted with every digit", got, tc.want)
+			}
+		})
+	}
+	t.Run("nested", func(t *testing.T) {
+		file := createTestYAML(t, t.TempDir(), "x:\n  a: 18446744073709551616\n")
+		got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "x")
+		if want := "key: x\nvalue:\n  a: \"18446744073709551616\"\n"; got != want {
+			t.Errorf("nested TOON output = %q, want %q", got, want)
+		}
+	})
+}
+
 // Defends the remaining conversion error guards, including a tag whose scalar
 // cannot have the requested type and aliases that fail inside nested values.
 func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
@@ -401,7 +512,6 @@ func TestYAMLASTValueNestedErrorPaths(t *testing.T) {
 		{name: "invalid tagged integer", content: "value: !!int \"nope\"\n"},
 		{name: "invalid tagged boolean", content: "value: !!bool \"nope\"\n"},
 		{name: "invalid tagged null", content: "value: !!null \"nope\"\n"},
-		{name: "unsupported tag", content: "value: !!float 1.0\n"},
 		{name: "merge alias error", content: "derived:\n  <<: *missing\n"},
 		{name: "sequence alias error", content: "value: [*missing]\n"},
 	}
