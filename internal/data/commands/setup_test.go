@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -990,5 +991,220 @@ func TestSkillTextSaysTOONIsTheDefault(t *testing.T) {
 	}
 	if strings.Contains(setupSkillContent, "Add `--axi`") {
 		t.Errorf("skill text still says TOON needs --axi:\n%s", setupSkillContent)
+	}
+}
+
+// assertJSONValueEqual compares JSON values rather than their encoding: setup
+// is allowed to re-encode settings.json, but uninstall must not drop or change
+// any value that was in the pre-setup fixture.
+func assertJSONValueEqual(t *testing.T, got, want []byte) {
+	t.Helper()
+	decode := func(raw []byte) any {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, raw)
+		}
+		return v
+	}
+	if g, w := decode(got), decode(want); !reflect.DeepEqual(g, w) {
+		t.Errorf("JSON value changed:\ngot:  %s\nwant: %s", got, want)
+	}
+}
+
+// Defends uninstall over a real pre-existing project: only setup's hook and
+// managed files go away. Other keys and hooks parse back to the original
+// fixture, Codex's required feature switch stays enabled, and foreign hooks
+// are reported as skipped rather than claimed as removals.
+func TestSetupUninstallRestoresPreSetupFixture(t *testing.T) {
+	project, _ := setupEnv(t)
+	claudeBefore := `{
+  "permissions": {"allow": ["Bash(make test:*)"]},
+  "model": "opus",
+  "env": {"BIG": 12345678901234567890},
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "a && b <x>"}]}],
+    "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo claude"}]}]
+  }
+}
+`
+	codexHooksBefore := `{
+  "notice": "keep this key",
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "echo codex"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]
+  }
+}
+`
+	configBefore := "# project config\nmodel = \"o3\" # keep this comment\n\n[features] # existing flags\nweb_search = true\n\n[profiles.fast]\nmodel = \"o4-mini\"\n"
+	configWant := strings.Replace(configBefore, "[features] # existing flags\n", "[features] # existing flags\nhooks = true\n", 1)
+	writeSettings(t, project, claudeBefore)
+	writeProjectFile(t, codexHooksPath(project), codexHooksBefore)
+	writeProjectFile(t, codexConfigPath(project), configBefore)
+
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall")
+	if err != nil {
+		t.Fatalf("setup --uninstall: %v", err)
+	}
+
+	assertJSONValueEqual(t, readFile(t, settingsPath(project)), []byte(claudeBefore))
+	assertJSONValueEqual(t, readFile(t, codexHooksPath(project)), []byte(codexHooksBefore))
+	if got := string(readFile(t, codexConfigPath(project))); got != configWant {
+		t.Errorf("config.toml changed something besides retaining features.hooks=true:\ngot:\n%s\nwant:\n%s", got, configWant)
+	}
+	for _, path := range []string{skillPath(project), openCodePluginPath(project)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("managed file %s was not removed (stat err %v)", path, err)
+		}
+	}
+	for _, dir := range []string{filepath.Join(project, ".claude", "skills"), filepath.Join(project, ".opencode")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("empty setup directory %s was not removed (stat err %v)", dir, err)
+		}
+	}
+
+	for _, want := range []string{
+		"wrote " + filepath.Join(".claude", "settings.json"),
+		"wrote " + filepath.Join(".codex", "hooks.json"),
+		"unchanged " + filepath.Join(".codex", "config.toml"),
+		"removed " + filepath.Join(".claude", "skills", "llm-data", "SKILL.md"),
+		"removed " + openCodePluginRel,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("uninstall output does not report %q:\n%s", want, out)
+		}
+	}
+	for _, foreign := range []string{"echo claude", "echo codex"} {
+		if !strings.Contains(out, "skipped") || !strings.Contains(out, foreign) {
+			t.Errorf("uninstall output does not list foreign hook %q as skipped:\n%s", foreign, out)
+		}
+	}
+}
+
+// Defends deletion of a settings file only after removing setup's hook leaves
+// an empty object, whether that object is {} or {"hooks":{}}. The directories
+// setup created are then removed bottom-up rather than left as empty chrome.
+func TestSetupUninstallDeletesEmptySettingsAndDirectories(t *testing.T) {
+	for name, initial := range map[string]string{
+		"empty object": "",
+		"empty hooks":  `{"hooks":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, _ := setupEnv(t)
+			if initial != "" {
+				writeSettings(t, project, initial)
+			}
+			if _, err := runSetupCmd(t, "--path", project, "--target", "claude"); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			out, err := runSetupCmd(t, "--path", project, "--target", "claude", "--uninstall")
+			if err != nil {
+				t.Fatalf("setup --uninstall: %v", err)
+			}
+			if _, err := os.Stat(settingsPath(project)); !os.IsNotExist(err) {
+				t.Errorf("empty settings file was retained (stat err %v)", err)
+			}
+			if _, err := os.Stat(filepath.Join(project, ".claude")); !os.IsNotExist(err) {
+				t.Errorf("empty .claude directory was retained (stat err %v)", err)
+			}
+			if !strings.Contains(out, "removed "+filepath.Join(".claude", "settings.json")) {
+				t.Errorf("uninstall does not report the settings deletion:\n%s", out)
+			}
+		})
+	}
+}
+
+// Defends non-recursive directory cleanup: the managed SKILL.md is removed,
+// but a user's neighbouring file keeps its directory and every parent alive,
+// and the retention is explained instead of being hidden behind success.
+func TestSetupUninstallRetainsNonEmptyDirectories(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	keep := filepath.Join(project, ".claude", "skills", "llm-data", "notes.txt")
+	writeProjectFile(t, keep, "mine\n")
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude", "--uninstall")
+	if err != nil {
+		t.Fatalf("setup --uninstall: %v", err)
+	}
+	if got := string(readFile(t, keep)); got != "mine\n" {
+		t.Errorf("non-recursive cleanup changed the user's file: %q", got)
+	}
+	if _, err := os.Stat(skillPath(project)); !os.IsNotExist(err) {
+		t.Errorf("setup-owned skill was not deleted (stat err %v)", err)
+	}
+	if !strings.Contains(out, filepath.Join(".claude", "skills", "llm-data")) || !strings.Contains(out, "not empty") {
+		t.Errorf("uninstall does not report retaining the non-empty directory:\n%s", out)
+	}
+}
+
+// Defends byte ownership at deletion time: content changed after setup is no
+// longer setup's to delete. Both files survive byte-for-byte and each skip
+// names its reason, rather than uninstall reporting a clean removal.
+func TestSetupUninstallSkipsFilesWithForeignContent(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	skill := []byte("---\nname: llm-data\n---\nmy edited skill\n")
+	plugin := []byte("export default { id: \"my-plugin\" };\n")
+	if err := os.WriteFile(skillPath(project), skill, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(openCodePluginPath(project), plugin, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude,opencode", "--uninstall")
+	if err != nil {
+		t.Fatalf("setup --uninstall: %v", err)
+	}
+	if got := readFile(t, skillPath(project)); !bytes.Equal(got, skill) {
+		t.Errorf("edited skill was changed or deleted:\n%s", got)
+	}
+	if got := readFile(t, openCodePluginPath(project)); !bytes.Equal(got, plugin) {
+		t.Errorf("foreign OpenCode plugin was changed or deleted:\n%s", got)
+	}
+	for _, check := range []struct{ path, reason string }{
+		{filepath.Join(".claude", "skills", "llm-data", "SKILL.md"), "differs"},
+		{openCodePluginRel, "not written by setup"},
+	} {
+		if !strings.Contains(out, "skipped "+check.path) || !strings.Contains(out, check.reason) {
+			t.Errorf("uninstall does not report skipped %s with reason %q:\n%s", check.path, check.reason, out)
+		}
+	}
+}
+
+// Defends uninstall idempotency across all targets: after the first cleanup a
+// second run neither rewrites retained settings nor recreates managed files,
+// and it explicitly says there was nothing to do.
+func TestSetupUninstallSecondRunChangesNothingAndSaysSo(t *testing.T) {
+	project, _ := setupEnv(t)
+	writeSettings(t, project, `{"model":"opus"}`)
+	writeProjectFile(t, codexConfigPath(project), "model = \"o3\" # keep\n")
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall"); err != nil {
+		t.Fatalf("first uninstall: %v", err)
+	}
+	before := snapshot(t, project)
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall")
+	if err != nil {
+		t.Fatalf("second uninstall: %v", err)
+	}
+	after := snapshot(t, project)
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("second uninstall changed files:\nbefore: %v\nafter:  %v", before, after)
+	}
+	if strings.Contains(out, "wrote") || strings.Contains(out, "removed") || !strings.Contains(out, "nothing to do") {
+		t.Errorf("second uninstall does not report a no-op:\n%s", out)
 	}
 }
