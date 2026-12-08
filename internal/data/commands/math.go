@@ -167,9 +167,14 @@ func runMath(cmd *cobra.Command, args []string) error {
 	// persistent root flag) and silently emit JSON — a consumer parsing TOON
 	// would get JSON with no error and exit 0.
 	if GlobalAXIOutput {
+		axiResult := result
+		if integer, ok := result.(*big.Int); ok && !integer.IsInt64() && !integer.IsUint64() {
+			// The shared AXI projection falls through to float64 outside both machine ranges.
+			axiResult = integer.String()
+		}
 		return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{
 			"expression": expression,
-			"result":     result,
+			"result":     axiResult,
 		})
 	}
 	// Output based on format flags
