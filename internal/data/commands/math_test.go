@@ -521,7 +521,8 @@ func TestMathIntegerOperandsAreRefusedBeforeFloatConversion(t *testing.T) {
 			if code != 1 {
 				t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
 			}
-			for _, want := range []string{tc.expression, tc.integer, "2^53"} {
+			printedExpression := strings.ReplaceAll(tc.expression, "**", "^")
+			for _, want := range []string{printedExpression, tc.integer, "2^53"} {
 				if !strings.Contains(stdout, want) {
 					t.Errorf("error does not name %q: %q", want, stdout)
 				}
@@ -534,8 +535,8 @@ func TestMathIntegerOperandsAreRefusedBeforeFloatConversion(t *testing.T) {
 }
 
 // TestMathLargeFloatResultsAreRefused prevents a finite but inexact float64
-// from reaching any formatter. In particular 1e22*1 is representable as a
-// float64, but its integer value is not one float64 can hold exactly.
+// from reaching any formatter. In particular 1e22*1 is finite and
+// representable, but above the command's exact-integer limit.
 func TestMathLargeFloatResultsAreRefused(t *testing.T) {
 	for _, expression := range []string{"1e22*1", "(-1e22)*1", "pow(2,100)"} {
 		for _, mode := range mathOutputModes {
@@ -591,7 +592,8 @@ func TestMathExactPowerLimitAndSpecialBases(t *testing.T) {
 			if code != 1 {
 				t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
 			}
-			if !strings.Contains(stdout, expression) || !strings.Contains(stdout, "32768-bit") {
+			printedExpression := strings.ReplaceAll(expression, "**", "^")
+			if !strings.Contains(stdout, printedExpression) || !strings.Contains(stdout, "32768-bit") {
 				t.Errorf("error does not name the expression and 32768-bit limit: %q", stdout)
 			}
 		})
