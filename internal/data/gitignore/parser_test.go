@@ -408,3 +408,50 @@ func TestLoadDirUnreadableGitignore(t *testing.T) {
 		t.Errorf("LoadDir error = %q, want path %q", err, want)
 	}
 }
+
+// TestParserGitFileRoot defends worktree and submodule discovery when .git is a file rather than a directory.
+func TestParserGitFileRoot(t *testing.T) {
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve fixture repository path: %v", err)
+	}
+	writeFixtureFile(t, root, ".git", "gitdir: /elsewhere\n")
+	writeFixtureFile(t, root, ".gitignore", "*.log\n")
+	subdir := filepath.Join(root, "sub")
+	ignoredLog := writeFixtureFile(t, root, "sub/debug.log", "ignored\n")
+
+	parser, err := NewParser(subdir)
+	if err != nil {
+		t.Fatalf("NewParser(%q): %v", subdir, err)
+	}
+	if got := parser.RootPath(); got != root {
+		t.Errorf("RootPath() = %q, want repository root %q", got, root)
+	}
+	if !parser.IsIgnored(ignoredLog) {
+		t.Error("repository .gitignore should apply when .git is a file")
+	}
+}
+
+// TestParserDeeperNegationOverridesRoot defends last-match-wins behavior across separate ignore files.
+func TestParserDeeperNegationOverridesRoot(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "*.log\n")
+	writeFixtureFile(t, root, "sub/.gitignore", "!keep.log\n")
+	keptLog := writeFixtureFile(t, root, "sub/keep.log", "kept\n")
+	ignoredLog := writeFixtureFile(t, root, "sub/debug.log", "ignored\n")
+
+	parser, err := NewParser(root)
+	if err != nil {
+		t.Fatalf("NewParser(%q): %v", root, err)
+	}
+	if err := parser.LoadDir(filepath.Join(root, "sub")); err != nil {
+		t.Fatalf("LoadDir(sub): %v", err)
+	}
+	if parser.IsIgnored(keptLog) {
+		t.Error("deeper negation should re-include a file ignored at the repository root")
+	}
+	if !parser.IsIgnored(ignoredLog) {
+		t.Error("deeper negation should not cancel the root rule for other files")
+	}
+}
