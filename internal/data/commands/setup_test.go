@@ -1208,3 +1208,135 @@ func TestSetupUninstallSecondRunChangesNothingAndSaysSo(t *testing.T) {
 		t.Errorf("second uninstall does not report a no-op:\n%s", out)
 	}
 }
+
+
+// Defends uninstall dry-run against partial cleanup: every planned deletion is
+// reported, but all settings, managed files and directories stay in place.
+func TestSetupUninstallDryRunRemovesNothing(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	before := snapshot(t, project)
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall", "--dry-run")
+	if err != nil {
+		t.Fatalf("setup --uninstall --dry-run: %v", err)
+	}
+	if after := snapshot(t, project); !reflect.DeepEqual(after, before) {
+		t.Errorf("dry-run changed files:\nbefore: %v\nafter:  %v", before, after)
+	}
+	for _, path := range []string{settingsPath(project), skillPath(project), codexHooksPath(project), openCodePluginPath(project)} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("dry-run removed or damaged %s: %v", path, err)
+		}
+	}
+	for _, want := range []string{
+		"would remove " + filepath.Join(".claude", "settings.json"),
+		"would remove " + filepath.Join(".claude", "skills", "llm-data", "SKILL.md"),
+		"would remove " + filepath.Join(".codex", "hooks.json"),
+		"would remove " + openCodePluginRel,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run does not report %q:\n%s", want, out)
+		}
+	}
+}
+
+// Defends planning-first cleanup: a parse failure in a later target must stop
+// the command before an earlier target's settings or managed files are removed.
+func TestSetupUninstallParseFailureRemovesNothing(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	writeProjectFile(t, codexHooksPath(project), `{"hooks": `)
+	before := snapshot(t, project)
+
+	_, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall")
+	if err == nil || !strings.Contains(err.Error(), "hooks.json") {
+		t.Fatalf("uninstall over invalid hooks.json: err = %v", err)
+	}
+	if after := snapshot(t, project); !reflect.DeepEqual(after, before) {
+		t.Errorf("planning failure removed or changed files:\nbefore: %v\nafter:  %v", before, after)
+	}
+}
+
+// Defends apply-failure truthfulness: an earlier deletion stays removed, the
+// failing deletion is failed, every later planned action is not_attempted, and
+// the command error maps to exit 1 rather than reporting a clean uninstall.
+func TestSetupUninstallApplyFailureReportsEveryOutcome(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	oldRemove := setupRemove
+	t.Cleanup(func() { setupRemove = oldRemove })
+	setupRemove = func(path string) error {
+		if path == skillPath(project) {
+			return fmt.Errorf("forced delete failure")
+		}
+		return os.Remove(path)
+	}
+
+	out, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
+	if err == nil || !strings.Contains(err.Error(), "forced delete failure") {
+		t.Fatalf("uninstall delete failure: err = %v", err)
+	}
+	if got := output.ExitCodeFor(err); got != 1 {
+		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
+	}
+	var res SetupResult
+	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
+		t.Fatalf("failed uninstall did not report its JSON result: %v\n%s", jsonErr, out)
+	}
+	status := make(map[string]string, len(res.Files))
+	for _, f := range res.Files {
+		status[f.Path] = f.Status
+	}
+	settingsRel := filepath.Join(".claude", "settings.json")
+	skillRel := filepath.Join(".claude", "skills", "llm-data", "SKILL.md")
+	if status[settingsRel] != "removed" || status[skillRel] != "failed" {
+		t.Errorf("apply outcomes = %+v, want settings removed and skill failed", res.Files)
+	}
+	var notAttempted bool
+	for _, f := range res.Files {
+		if f.Status == "not_attempted" {
+			notAttempted = true
+		}
+	}
+	if !notAttempted {
+		t.Errorf("no unattempted action was reported after the failure: %+v", res.Files)
+	}
+	if _, statErr := os.Stat(settingsPath(project)); !os.IsNotExist(statErr) {
+		t.Errorf("earlier settings deletion was not applied (stat err %v)", statErr)
+	}
+	if _, statErr := os.Stat(skillPath(project)); statErr != nil {
+		t.Errorf("failed skill deletion did not leave the file in place: %v", statErr)
+	}
+}
+
+// Defends the same project-only boundary as install: uninstall in HOME must
+// refuse before reading or removing user-wide agent configuration.
+func TestSetupUninstallRefusesTheHomeDirectory(t *testing.T) {
+	_, home := setupEnv(t)
+	_, err := runSetupCmd(t, "--path", home, "--uninstall")
+	if err == nil || !strings.Contains(err.Error(), "home directory") {
+		t.Fatalf("uninstall in the home directory: err = %v", err)
+	}
+}
+
+// Defends uninstall reads against symlink escapes: even a cleanup must not
+// follow a project .claude link into an outside settings directory.
+func TestSetupUninstallRefusesASymlinkOutOfTheProject(t *testing.T) {
+	project, _ := setupEnv(t)
+	outside := evalTemp(t)
+	if err := os.Symlink(outside, filepath.Join(project, ".claude")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	_, err := runSetupCmd(t, "--path", project, "--uninstall")
+	if err == nil || !strings.Contains(err.Error(), "outside the project") {
+		t.Fatalf("uninstall followed a symlink out of the project: %v", err)
+	}
+	assertEmptyDir(t, outside)
+}
