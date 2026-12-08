@@ -28,6 +28,8 @@ const setupHookCommand = "llm-data"
 // plugin's path without it is the user's own, and is never overwritten.
 const openCodePluginMarker = "// Managed by `llm-data setup`"
 
+var openCodePluginRel = filepath.Join(".opencode", "plugins", "llm-data.js")
+
 // openCodePluginTemplate is the OpenCode plugin, with %s standing for the
 // command as a JSON string literal. Its shape follows the reference plugin in
 // kunchenguid/axi packages/axi-sdk-js/src/hooks.ts: one default export that
@@ -94,6 +96,8 @@ export default {
 var (
 	setupLookPath   = exec.LookPath
 	setupExecutable = os.Executable
+	setupWrite      = os.WriteFile
+	setupRemove     = os.Remove
 )
 
 // resolveHookCommand is the command every target's hook runs: the bare
@@ -189,18 +193,19 @@ func isSetupHookCommand(cmd string) bool {
 	return filepath.IsAbs(cmd) && (base == "llm-data" || base == "llm-data.exe")
 }
 
-// setupTarget is one agent setup can register llm-data with. plan computes
-// the target's files without writing any.
+// setupTarget is one agent setup can register llm-data with. Both plan
+// functions compute the target's changes without touching any files.
 type setupTarget struct {
-	name string
-	plan func(dir, hook string) ([]setupPlan, error)
+	name      string
+	plan      func(dir, hook string) ([]setupPlan, error)
+	uninstall func(dir string) ([]setupUninstallPlan, error)
 }
 
 // setupTargets lists every target in the order setup plans them.
 var setupTargets = []setupTarget{
-	{name: "claude", plan: planClaude},
-	{name: "codex", plan: planCodex},
-	{name: "opencode", plan: planOpenCode},
+	{name: "claude", plan: planClaude, uninstall: planClaudeUninstall},
+	{name: "codex", plan: planCodex, uninstall: planCodexUninstall},
+	{name: "opencode", plan: planOpenCode, uninstall: planOpenCodeUninstall},
 }
 
 func setupTargetNames() []string {
@@ -272,27 +277,30 @@ A failure prints ` + "`error: true`" + ` and a ` + "`message`" + `, often with a
 
 // SetupFile is one file setup manages and what happened to it.
 type SetupFile struct {
-	Path   string `json:"path"`   // relative to Dir
-	Status string `json:"status"` // wrote, would_write or unchanged
+	Path   string `json:"path"`             // relative to Dir
+	Status string `json:"status"`           // wrote, removed, unchanged, skipped or a dry-run/failure outcome
+	Reason string `json:"reason,omitempty"` // why it was skipped, failed or not attempted
 }
 
 // SetupResult is setup's output.
 type SetupResult struct {
-	Dir     string      `json:"dir"`
-	Targets []string    `json:"targets"`
-	Hook    string      `json:"hook"`
-	DryRun  bool        `json:"dry_run,omitempty"`
-	Changed bool        `json:"changed"`
-	Files   []SetupFile `json:"files"`
+	Dir       string      `json:"dir"`
+	Targets   []string    `json:"targets"`
+	Hook      string      `json:"hook,omitempty"`
+	Uninstall bool        `json:"uninstall,omitempty"`
+	DryRun    bool        `json:"dry_run,omitempty"`
+	Changed   bool        `json:"changed"`
+	Files     []SetupFile `json:"files"`
 }
 
 func newSetupCmd() *cobra.Command {
 	var (
-		path    string
-		dryRun  bool
-		jsonOut bool
-		minOut  bool
-		targets = targetFlag{names: []string{"claude"}}
+		path      string
+		dryRun    bool
+		uninstall bool
+		jsonOut   bool
+		minOut    bool
+		targets   = targetFlag{names: []string{"claude"}}
 	)
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -331,16 +339,29 @@ Examples:
   llm-data setup --path /path/to/project`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := runSetup(path, targets.names, dryRun)
-			if err != nil {
+			var res SetupResult
+			var err error
+			if uninstall {
+				res, err = runSetupUninstall(path, targets.names, dryRun)
+			} else {
+				res, err = runSetup(path, targets.names, dryRun)
+			}
+			if err != nil && len(res.Files) == 0 {
 				return err
 			}
-			return output.New(jsonOut, minOut, cmd.OutOrStdout()).Print(res, printSetupText)
+			if printErr := output.New(jsonOut, minOut, cmd.OutOrStdout()).Print(res, printSetupText); printErr != nil {
+				if err != nil {
+					return errors.Join(err, printErr)
+				}
+				return printErr
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&path, "path", ".", "Project directory")
 	cmd.Flags().Var(&targets, "target", "Agents to register with, comma-separated or repeated ("+strings.Join(setupTargetNames(), ", ")+")")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be written without writing")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be written or removed without changing files")
+	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "Remove setup's hooks and managed files")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output as JSON")
 	cmd.Flags().BoolVar(&minOut, "min", false, "Minimal --json or --plain output (no effect on TOON)")
 	return cmd
@@ -400,6 +421,294 @@ func runSetup(path string, targets []string, dryRun bool) (SetupResult, error) {
 		res.Files = append(res.Files, SetupFile{Path: p.rel, Status: status})
 	}
 	return res, nil
+}
+
+type setupUninstallPlan struct {
+	rel     string
+	content []byte
+	action  string
+	reason  string
+}
+
+// runSetupUninstall plans every selected target before applying any removal.
+// Once applying starts, the first failure stops later actions and the result
+// records their actual outcomes rather than pretending the uninstall finished.
+func runSetupUninstall(path string, targets []string, dryRun bool) (SetupResult, error) {
+	dir, err := setupProjectDir(path)
+	if err != nil {
+		return SetupResult{}, err
+	}
+	res := SetupResult{Dir: dir, Uninstall: true, DryRun: dryRun}
+	var plans []setupUninstallPlan
+	for _, t := range setupTargets {
+		if !slices.Contains(targets, t.name) {
+			continue
+		}
+		p, err := t.uninstall(dir)
+		if err != nil {
+			return SetupResult{}, err
+		}
+		plans = append(plans, p...)
+		res.Targets = append(res.Targets, t.name)
+	}
+
+	var applyErr error
+	for _, p := range plans {
+		changed := p.action == "write" || p.action == "remove"
+		res.Changed = res.Changed || changed
+		file := SetupFile{Path: p.rel, Status: p.action, Reason: p.reason}
+		if applyErr != nil {
+			file.Status = "not_attempted"
+			file.Reason = applyErr.Error()
+			res.Files = append(res.Files, file)
+			continue
+		}
+		full := filepath.Join(dir, p.rel)
+		switch p.action {
+		case "write":
+			file.Status = "wrote"
+			if dryRun {
+				file.Status = "would_write"
+			} else if err := setupWrite(full, p.content, 0o644); err != nil {
+				applyErr = fmt.Errorf("write %s: %w", p.rel, err)
+				file.Status = "failed"
+				file.Reason = applyErr.Error()
+			}
+		case "remove":
+			file.Status = "removed"
+			if dryRun {
+				file.Status = "would_remove"
+			} else if err := setupRemove(full); err != nil {
+				applyErr = fmt.Errorf("remove %s: %w", p.rel, err)
+				file.Status = "failed"
+				file.Reason = applyErr.Error()
+			}
+		}
+		res.Files = append(res.Files, file)
+	}
+	return res, applyErr
+}
+
+func planClaudeUninstall(dir string) ([]setupUninstallPlan, error) {
+	settingsRel := filepath.Join(".claude", "settings.json")
+	skillRel := filepath.Join(".claude", "skills", "llm-data", "SKILL.md")
+	plans, err := planSettingsUninstall(dir, settingsRel)
+	if err != nil {
+		return nil, err
+	}
+	skill, err := readProjectFile(dir, skillRel)
+	if err != nil {
+		return nil, err
+	}
+	skillPlan := setupUninstallPlan{rel: skillRel, action: "unchanged"}
+	switch {
+	case skill == nil:
+	case bytes.Equal(skill, []byte(setupSkillContent)):
+		skillPlan.action = "remove"
+	default:
+		skillPlan.action = "skipped"
+		skillPlan.reason = "differs from setupSkillContent"
+	}
+	plans = append(plans, skillPlan)
+	dirs, err := planUninstallDirs(dir, []string{
+		filepath.Join(".claude", "skills", "llm-data"),
+		filepath.Join(".claude", "skills"),
+		".claude",
+	}, plans)
+	if err != nil {
+		return nil, err
+	}
+	return append(plans, dirs...), nil
+}
+
+func planCodexUninstall(dir string) ([]setupUninstallPlan, error) {
+	hooksRel := filepath.Join(".codex", "hooks.json")
+	configRel := filepath.Join(".codex", "config.toml")
+	plans, err := planSettingsUninstall(dir, hooksRel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := readProjectFile(dir, configRel); err != nil {
+		return nil, err
+	}
+	plans = append(plans, setupUninstallPlan{rel: configRel, action: "unchanged", reason: "features.hooks is retained"})
+	dirs, err := planUninstallDirs(dir, []string{".codex"}, plans)
+	if err != nil {
+		return nil, err
+	}
+	return append(plans, dirs...), nil
+}
+
+func planOpenCodeUninstall(dir string) ([]setupUninstallPlan, error) {
+	rel := openCodePluginRel
+	existing, err := readProjectFile(dir, rel)
+	if err != nil {
+		return nil, err
+	}
+	plans := []setupUninstallPlan{{rel: rel, action: "unchanged"}}
+	switch {
+	case existing == nil:
+	case bytes.HasPrefix(existing, []byte(openCodePluginMarker)):
+		plans[0].action = "remove"
+	default:
+		plans[0].action = "skipped"
+		plans[0].reason = "not written by setup"
+	}
+	dirs, err := planUninstallDirs(dir, []string{filepath.Join(".opencode", "plugins"), ".opencode"}, plans)
+	if err != nil {
+		return nil, err
+	}
+	return append(plans, dirs...), nil
+}
+
+func planSettingsUninstall(dir, rel string) ([]setupUninstallPlan, error) {
+	raw, err := readProjectFile(dir, rel)
+	if err != nil {
+		return nil, err
+	}
+	plans := []setupUninstallPlan{{rel: rel, action: "unchanged"}}
+	if raw == nil {
+		return plans, nil
+	}
+	path := filepath.Join(dir, rel)
+	root, err := parseJSONObject(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w; refusing to uninstall", path, err)
+	}
+	var hooks jsonObject
+	if v, ok := root.get("hooks"); ok {
+		if hooks, err = parseJSONObject(v); err != nil {
+			return nil, fmt.Errorf(`%s: "hooks": %w; refusing to uninstall`, path, err)
+		}
+	}
+	var groups []json.RawMessage
+	if v, ok := hooks.get("SessionStart"); ok {
+		if err := json.Unmarshal(v, &groups); err != nil || groups == nil {
+			return nil, fmt.Errorf(`%s: "hooks.SessionStart" is not a list; refusing to uninstall`, path)
+		}
+	}
+	groups, removed, foreign := removeSessionStart(groups)
+	for _, command := range foreign {
+		plans = append(plans, setupUninstallPlan{
+			rel:    rel,
+			action: "skipped",
+			reason: fmt.Sprintf("hook %q not written by setup", command),
+		})
+	}
+	if !removed {
+		return plans, nil
+	}
+	if len(groups) == 0 {
+		hooks.delete("SessionStart")
+	} else {
+		list, err := json.Marshal(groups)
+		if err != nil {
+			return nil, err
+		}
+		hooks.set("SessionStart", list)
+	}
+	if len(hooks.keys) == 0 {
+		root.delete("hooks")
+	} else {
+		root.set("hooks", hooks.encode())
+	}
+	if len(root.keys) == 0 {
+		plans[0].action = "remove"
+		return plans, nil
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, root.encode(), "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	plans[0].action = "write"
+	plans[0].content = out.Bytes()
+	return plans, nil
+}
+
+// removeSessionStart removes every setup hook independently. Other entries
+// remain in their original group, and only a group emptied by removal is dropped.
+func removeSessionStart(groups []json.RawMessage) (out []json.RawMessage, removed bool, foreign []string) {
+	for _, g := range groups {
+		group, err := parseJSONObject(g)
+		if err != nil {
+			out = append(out, g)
+			continue
+		}
+		v, _ := group.get("hooks")
+		var entries []json.RawMessage
+		if json.Unmarshal(v, &entries) != nil {
+			out = append(out, g)
+			continue
+		}
+		var kept []json.RawMessage
+		groupChanged := false
+		for _, e := range entries {
+			entry, err := parseJSONObject(e)
+			var cmd string
+			if err == nil {
+				c, _ := entry.get("command")
+				err = json.Unmarshal(c, &cmd)
+			}
+			if err == nil && isSetupHookCommand(cmd) {
+				removed, groupChanged = true, true
+				continue
+			}
+			kept = append(kept, e)
+			if err == nil && cmd != "" {
+				foreign = append(foreign, cmd)
+			}
+		}
+		if !groupChanged {
+			out = append(out, g)
+			continue
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		list, _ := json.Marshal(kept)
+		group.set("hooks", list)
+		out = append(out, group.encode())
+	}
+	return out, removed, foreign
+}
+
+// planUninstallDirs plans bottom-up, non-recursive cleanup. A directory is
+// removable only when every current entry is itself planned for removal.
+func planUninstallDirs(dir string, rels []string, files []setupUninstallPlan) ([]setupUninstallPlan, error) {
+	removable := map[string]bool{}
+	for _, p := range files {
+		if p.action == "remove" {
+			removable[p.rel] = true
+		}
+	}
+	var plans []setupUninstallPlan
+	for _, rel := range rels {
+		full := filepath.Join(dir, rel)
+		if err := checkInsideProject(dir, full); err != nil {
+			return nil, err
+		}
+		entries, err := os.ReadDir(full)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		plan := setupUninstallPlan{rel: rel, action: "remove"}
+		for _, entry := range entries {
+			if !removable[filepath.Join(rel, entry.Name())] {
+				plan.action = "skipped"
+				plan.reason = "not empty"
+				break
+			}
+		}
+		if plan.action == "remove" {
+			removable[rel] = true
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
 }
 
 // readProjectFile reads rel under dir after refusing a path a symlink would
@@ -473,7 +782,7 @@ func planCodex(dir, hook string) ([]setupPlan, error) {
 // the marker whose bytes differ, such as one naming a binary that has since
 // moved, is replaced. A file without the marker is refused and left as it is.
 func planOpenCode(dir, hook string) ([]setupPlan, error) {
-	rel := filepath.Join(".opencode", "plugins", "llm-data.js")
+	rel := openCodePluginRel
 	existing, err := readProjectFile(dir, rel)
 	if err != nil {
 		return nil, err
@@ -852,6 +1161,11 @@ func (o *jsonObject) set(key string, v json.RawMessage) {
 	o.vals[key] = v
 }
 
+func (o *jsonObject) delete(key string) {
+	delete(o.vals, key)
+	o.keys = slices.DeleteFunc(o.keys, func(k string) bool { return k == key })
+}
+
 // encode writes the object compactly; json.Indent lays it out afterwards.
 // Keys are re-marshalled without HTML escaping; values are copied verbatim.
 func (o jsonObject) encode() json.RawMessage {
@@ -874,15 +1188,31 @@ func (o jsonObject) encode() json.RawMessage {
 
 func printSetupText(w io.Writer, data interface{}) {
 	r := data.(SetupResult)
+	failed := false
 	for _, f := range r.Files {
-		fmt.Fprintf(w, "%s %s\n", strings.ReplaceAll(f.Status, "_", " "), f.Path)
+		fmt.Fprintf(w, "%s %s", strings.ReplaceAll(f.Status, "_", " "), f.Path)
+		if f.Reason != "" {
+			fmt.Fprintf(w, ": %s", f.Reason)
+		}
+		fmt.Fprintln(w)
+		failed = failed || f.Status == "failed" || f.Status == "not_attempted"
 	}
-	fmt.Fprintf(w, "hook: %s\n", r.Hook)
+	if r.Hook != "" {
+		fmt.Fprintf(w, "hook: %s\n", r.Hook)
+	}
 	switch {
+	case failed:
+		fmt.Fprintf(w, "uninstall failed in %s\n", r.Dir)
+	case r.Uninstall && !r.Changed:
+		fmt.Fprintf(w, "nothing to do: llm-data is not set up in %s\n", r.Dir)
 	case !r.Changed:
 		fmt.Fprintf(w, "nothing to do: llm-data is already set up in %s\n", r.Dir)
+	case r.Uninstall && r.DryRun:
+		fmt.Fprintf(w, "dry run: nothing removed in %s\n", r.Dir)
 	case r.DryRun:
 		fmt.Fprintf(w, "dry run: nothing written in %s\n", r.Dir)
+	case r.Uninstall:
+		fmt.Fprintf(w, "uninstalled llm-data from %s\n", r.Dir)
 	default:
 		fmt.Fprintf(w, "set up llm-data in %s\n", r.Dir)
 	}

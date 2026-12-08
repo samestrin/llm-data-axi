@@ -20,8 +20,6 @@ func openCodePluginPath(project string) string {
 	return filepath.Join(project, ".opencode", "plugins", "llm-data.js")
 }
 
-var openCodePluginRel = filepath.Join(".opencode", "plugins", "llm-data.js")
-
 // pluginCommand returns the command string literal the plugin runs.
 func pluginCommand(t *testing.T, plugin []byte) string {
 	t.Helper()
