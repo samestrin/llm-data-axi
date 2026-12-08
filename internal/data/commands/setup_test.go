@@ -1209,7 +1209,6 @@ func TestSetupUninstallSecondRunChangesNothingAndSaysSo(t *testing.T) {
 	}
 }
 
-
 // Defends uninstall dry-run against partial cleanup: every planned deletion is
 // reported, but all settings, managed files and directories stay in place.
 func TestSetupUninstallDryRunRemovesNothing(t *testing.T) {
@@ -1287,7 +1286,7 @@ func TestSetupUninstallApplyFailureReportsEveryOutcome(t *testing.T) {
 		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
 	}
 	var res SetupResult
-	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
+	if jsonErr := json.NewDecoder(strings.NewReader(out)).Decode(&res); jsonErr != nil {
 		t.Fatalf("failed uninstall did not report its JSON result: %v\n%s", jsonErr, out)
 	}
 	status := make(map[string]string, len(res.Files))
@@ -1339,4 +1338,27 @@ func TestSetupUninstallRefusesASymlinkOutOfTheProject(t *testing.T) {
 		t.Fatalf("uninstall followed a symlink out of the project: %v", err)
 	}
 	assertEmptyDir(t, outside)
+}
+
+// Defends the machine-readable no-op contract: a second uninstall reports
+// changed=false, not merely prose that callers would have to parse.
+func TestSetupUninstallSecondRunJSONChangedFalse(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err := runSetupCmd(t, "--path", project, "--uninstall"); err != nil {
+		t.Fatalf("first uninstall: %v", err)
+	}
+	out, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
+	if err != nil {
+		t.Fatalf("second uninstall: %v", err)
+	}
+	var res SetupResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("second uninstall --json: %v\n%s", err, out)
+	}
+	if res.Changed {
+		t.Errorf("second uninstall changed=true with files %+v", res.Files)
+	}
 }
