@@ -125,7 +125,7 @@ func runCount(cmd *cobra.Command, args []string) error {
 	default:
 		return invalidFlagValue("style", countStyle, "all, list, heading or table")
 	}
-	if countPattern != "" && mode != "files" {
+	if cmd.Flags().Changed("pattern") && mode != "files" {
 		return &usageHelpError{
 			err:  &output.UsageError{Msg: fmt.Sprintf("--pattern applies to files mode only, not %s: it would be ignored", mode)},
 			help: []string{"Drop --pattern, or pass --mode files to count the files it matches"},

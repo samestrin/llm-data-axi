@@ -43,13 +43,16 @@ type MarkdownCodeblocksList struct {
 }
 
 // markdownCodeblockRe is the llm-tools scan (llm-tools main 7802edf,
-// internal/support/commands/markdown.go runMdCodeblocks), unchanged: a
-// block opens on ``` plus a bare-word language and a newline, and closes at
-// the next ```, lazily. The issue restores llm-tools behaviour, so the
-// shared scanMarkdown scanner is deliberately NOT used here: it reads ~~~
-// fences, indented fences and unclosed fences as code, which llm-tools does
-// not, and this command must match llm-tools' output content.
-var markdownCodeblockRe = regexp.MustCompile("(?s)```(\\w*)\n(.*?)```")
+// internal/support/commands/markdown.go runMdCodeblocks), with one
+// deliberate difference recorded in the changelog: the opening fence must
+// start a line within CommonMark's three leading spaces, so a backtick
+// fence indented inside a block is not a block, as the command help and the
+// changelog state — llm-tools' unanchored scan counted such a fence. A
+// block still opens on ``` plus a bare-word language and a newline, and
+// closes at the next ```, lazily, as llm-tools' scan did. The shared
+// scanMarkdown scanner is deliberately NOT used here, because it reads ~~~
+// fences and unclosed fences as code, which this contract does not.
+var markdownCodeblockRe = regexp.MustCompile("(?s)(?m)^ {0,3}```(\\w*)\n(.*?)```")
 
 // newMarkdownCodeblocksCmd creates the markdown codeblocks subcommand.
 func newMarkdownCodeblocksCmd() *cobra.Command {
