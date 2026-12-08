@@ -9,11 +9,10 @@ import (
 
 // Defends epic 27 T4: the release notes must tell a reader that count and
 // highest refuse an argument or flag they would ignore, and that the MCP
-// count tool sends pattern only in files mode. An MCP client that sent a
-// pattern with a non-files mode would otherwise meet the CLI's new refusal as
-// an error with no note saying the server now drops it there (mcpserver
-// buildCountArgs), and a caller who upgraded after the CLI started refusing a
-// stray word needs the entry naming the refusal to find what changed.
+// count tool forwards pattern on every call, so a pattern sent outside
+// files mode is the CLI's usage error instead of a silently ignored input.
+// A caller who upgraded after the CLI started refusing a stray word needs
+// the entry naming the refusal to find what changed.
 func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRootDir, "CHANGELOG.md"))
 	if err != nil {
@@ -37,7 +36,8 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 			if strings.Contains(line, "`highest`") && strings.Contains(line, "`count`") && strings.Contains(line, "exit 2") {
 				cli = true
 			}
-			// The MCP entry names the tool and the files-mode-only forwarding.
+			// The MCP entry names the tool and the forwarding, so a dropped
+			// pattern can never read as documented behavior again.
 			if strings.Contains(line, "MCP") && strings.Contains(line, "`count`") && strings.Contains(line, "`pattern`") && strings.Contains(line, "files mode") {
 				mcp = true
 			}
@@ -48,7 +48,7 @@ func TestChangelogNamesCountAndHighestRefusals(t *testing.T) {
 		t.Error("no changelog entry says count and highest refuse with a usage error (exit 2); the CLI refusal is undocumented")
 	}
 	if !mcp {
-		t.Error("no changelog entry says the MCP count tool sends pattern only in files mode; the MCP handler change is undocumented")
+		t.Error("no changelog entry says the MCP count tool forwards pattern and errors outside files mode; the MCP handler change is undocumented")
 	}
 }
 
@@ -64,7 +64,7 @@ func TestChangelogEpic27EntriesCarryMarker(t *testing.T) {
 
 	leads := []string{
 		"- **`count` and `highest` refuse an argument or flag they would ignore.**",
-		"- **The MCP `count` tool sends `pattern` only in files mode.**",
+		"- **The MCP `count` tool forwards `pattern` on every call, and a pattern sent outside files mode is the CLI's usage error.**",
 	}
 	for _, lead := range leads {
 		found := false
