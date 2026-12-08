@@ -68,6 +68,14 @@ var refusedCases = []refusedCase{
 	{"pattern outside files mode", func(d string) []string {
 		return []string{"count", "--lines", "--path", d, "--pattern", "x"}
 	}, []string{"--pattern", "files"}, ""},
+	// Release gate round 2: the refusal used to test the pattern's value,
+	// so an explicitly supplied empty --pattern slipped past it and
+	// counted lines with exit 0 while the help and changelog say the flag
+	// is always refused outside files mode. What matters is that the flag
+	// was passed, not what it holds.
+	{"empty pattern outside files mode", func(d string) []string {
+		return []string{"count", "--lines", "--path", d, "--pattern", ""}
+	}, []string{"--pattern", "files"}, ""},
 	{"style outside checkboxes mode", func(d string) []string {
 		return []string{"count", "--lines", "--path", d, "--style", "list"}
 	}, []string{"--style", "checkboxes"}, ""},

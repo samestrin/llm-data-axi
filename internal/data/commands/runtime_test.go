@@ -577,6 +577,11 @@ var runtimeRefusals = []struct {
 		[]string{`invalid value "-1" for --start`}},
 	{"end before start", []string{"runtime", "--start", "1735800127", "--end", "1735800000"},
 		[]string{"--end", "--start"}},
+	// Release gate round 2: an explicit --end 0 was mistaken for an
+	// omitted end, replaced with now, and printed a large positive
+	// duration with exit 0 although 0 is before any usable start.
+	{"explicit end zero before start", []string{"runtime", "--start", "1735800000", "--end", "0"},
+		[]string{"--end 0 is before --start 1735800000"}},
 	// Epic 29: a negative precision leaked a Go format verb
 	// ("%!-(float64=...)") and one past the cap padded the duration with
 	// zeros, both with exit 0.

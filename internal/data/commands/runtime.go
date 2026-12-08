@@ -98,8 +98,11 @@ func runRuntime(cmd *cobra.Command, args []string) error {
 	start := runtimeStart
 	end := runtimeEnd
 
-	// Default end to now if not specified
-	if end == 0 {
+	// Default end to now only when the caller did not pass --end. An
+	// explicit `--end 0` is a real end (the epoch) earlier than any usable
+	// start, and replacing it with now turned that usage error into a large
+	// positive duration reported with exit 0.
+	if end == 0 && !cmd.Flags().Changed("end") {
 		end = time.Now().Unix()
 	}
 
