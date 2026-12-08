@@ -12,7 +12,9 @@ import (
 type ignoreLayer struct {
 	dir     string
 	ignorer *ignore.GitIgnore
-	negated map[int]bool
+	// fileIgnorer omits directory-only patterns, which never match a file.
+	fileIgnorer *ignore.GitIgnore
+	negated     map[int]bool
 }
 
 // Parser handles .gitignore pattern matching.
@@ -102,6 +104,7 @@ func (p *Parser) LoadDir(dir string) error {
 	}
 
 	lines := strings.Split(string(contents), "\n")
+	fileLines := make([]string, len(lines))
 	negated := make(map[int]bool)
 	for i, line := range lines {
 		trimmed := strings.Trim(line, " ")
@@ -109,12 +112,17 @@ func (p *Parser) LoadDir(dir string) error {
 			lines[i] = strings.TrimPrefix(trimmed, "!")
 			negated[i+1] = true
 		}
+		// Blank rather than drop, so line numbers stay aligned with negated.
+		if !strings.HasSuffix(strings.TrimSpace(lines[i]), "/") {
+			fileLines[i] = lines[i]
+		}
 	}
 
 	p.layers = append(p.layers, ignoreLayer{
-		dir:     absPath,
-		ignorer: ignore.CompileIgnoreLines(lines...),
-		negated: negated,
+		dir:         absPath,
+		ignorer:     ignore.CompileIgnoreLines(lines...),
+		fileIgnorer: ignore.CompileIgnoreLines(fileLines...),
+		negated:     negated,
 	})
 	p.loadedDirs[absPath] = true
 	return nil
@@ -127,24 +135,55 @@ func (p *Parser) IsIgnored(path string) bool {
 		return false
 	}
 
+	// Anything inside an ignored directory is ignored, whatever later
+	// patterns say about the path itself: git never descends there.
+	if relPath, err := filepath.Rel(p.rootPath, absPath); err == nil && !isOutside(relPath) {
+		dir := p.rootPath
+		parts := strings.Split(relPath, string(filepath.Separator))
+		for _, part := range parts[:len(parts)-1] {
+			dir = filepath.Join(dir, part)
+			if p.isIgnoredAs(dir, true) {
+				return true
+			}
+		}
+	}
+
+	// A path that cannot be inspected keeps directory patterns in play, as before.
+	isDir := true
+	if info, err := os.Lstat(absPath); err == nil {
+		isDir = info.IsDir()
+	}
+	return p.isIgnoredAs(absPath, isDir)
+}
+
+func (p *Parser) isIgnoredAs(absPath string, isDir bool) bool {
 	ignored := false
 	for _, layer := range p.layers {
 		relPath, err := filepath.Rel(layer.dir, absPath)
-		if err != nil || relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		if err != nil || relPath == "." || isOutside(relPath) {
 			continue
 		}
-		if matched, layerIgnored := layer.matches(relPath); matched {
+		if matched, layerIgnored := layer.matches(relPath, isDir); matched {
 			ignored = layerIgnored
 		}
 	}
 	return ignored
 }
 
-func (l ignoreLayer) matches(relPath string) (bool, bool) {
+func isOutside(relPath string) bool {
+	return relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator))
+}
+
+func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
+	ignorer, candidates := l.fileIgnorer, []string{relPath}
+	if isDir {
+		ignorer, candidates = l.ignorer, []string{relPath, relPath + "/"}
+	}
+
 	lineNumber := 0
 	ignored := false
-	for _, candidate := range []string{relPath, relPath + "/"} {
-		_, pattern := l.ignorer.MatchesPathHow(candidate)
+	for _, candidate := range candidates {
+		_, pattern := ignorer.MatchesPathHow(candidate)
 		if pattern != nil && pattern.LineNo >= lineNumber {
 			lineNumber = pattern.LineNo
 			ignored = !l.negated[lineNumber]

@@ -433,6 +433,65 @@ func TestParserGitFileRoot(t *testing.T) {
 	}
 }
 
+// TestParserDirectoryNegationKeepsFilesIgnored defends against a directory-only negation un-ignoring regular files: with `*` then `!*/`, git re-includes directories but still ignores every file.
+func TestParserDirectoryNegationKeepsFilesIgnored(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "*\n!*/\n")
+	topFile := writeFixtureFile(t, root, "notes.txt", "ignored\n")
+	nestedFile := writeFixtureFile(t, root, "sub/keep.txt", "ignored\n")
+	subdir := filepath.Join(root, "sub")
+
+	parser, err := NewParser(root)
+	if err != nil {
+		t.Fatalf("NewParser(%q): %v", root, err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"top-level file stays ignored", topFile, true},
+		{"file in re-included directory stays ignored", nestedFile, true},
+		{"directory is re-included", subdir, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parser.IsIgnored(tt.path); got != tt.want {
+				t.Errorf("IsIgnored(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestParserDirectoryPatternMatchesDirectoriesOnly defends git's directory-only rule: `build/` ignores a build directory and everything in it, never a file named build.
+func TestParserDirectoryPatternMatchesDirectoriesOnly(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "build/\n")
+	insideDir := writeFixtureFile(t, root, "build/out.txt", "ignored\n")
+	sameNameFile := writeFixtureFile(t, root, "sub/build", "kept\n")
+
+	parser, err := NewParser(root)
+	if err != nil {
+		t.Fatalf("NewParser(%q): %v", root, err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"directory is ignored", filepath.Join(root, "build"), true},
+		{"file inside ignored directory is ignored", insideDir, true},
+		{"file with the directory's name is kept", sameNameFile, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parser.IsIgnored(tt.path); got != tt.want {
+				t.Errorf("IsIgnored(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestParserDeeperNegationOverridesRoot defends last-match-wins behavior across separate ignore files.
 func TestParserDeeperNegationOverridesRoot(t *testing.T) {
 	root := newFixtureRepository(t)
