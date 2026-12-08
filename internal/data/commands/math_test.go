@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"math/big"
 	"strconv"
 	"strings"
 	"testing"
@@ -492,5 +493,136 @@ func TestMathOrdinaryResultsStayByteIdentical(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestMathIntegerOperandsAreRefusedBeforeFloatConversion defends the 2^53
+// boundary at every float64 entry point. This includes a computed integer, not
+// just a literal: abs(2**53+1) must not silently round its argument.
+func TestMathIntegerOperandsAreRefusedBeforeFloatConversion(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		integer    string
+	}{
+		{expression: "9007199254740993+0.5", integer: "9007199254740993"},
+		{expression: "(-9007199254740993)/2", integer: "-9007199254740993"},
+		{expression: "abs(9007199254740993)", integer: "9007199254740993"},
+		{expression: "round(9007199254740993)", integer: "9007199254740993"},
+		{expression: "floor(9007199254740993)", integer: "9007199254740993"},
+		{expression: "ceil(9007199254740993)", integer: "9007199254740993"},
+		{expression: "sqrt(9007199254740993)", integer: "9007199254740993"},
+		{expression: "pow(9007199254740993,1)", integer: "9007199254740993"},
+		{expression: "min(9007199254740993,1)", integer: "9007199254740993"},
+		{expression: "max(1,9007199254740993)", integer: "9007199254740993"},
+		{expression: "abs(2**53+1)", integer: "9007199254740993"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			for _, want := range []string{tc.expression, tc.integer, "2^53"} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("error does not name %q: %q", want, stdout)
+				}
+			}
+			if strings.Contains(stdout, "RESULT:") {
+				t.Errorf("printed a rounded answer: %q", stdout)
+			}
+		})
+	}
+}
+
+// TestMathLargeFloatResultsAreRefused prevents a finite but inexact float64
+// from reaching any formatter. In particular 1e22*1 is representable as a
+// float64, but its integer value is not one float64 can hold exactly.
+func TestMathLargeFloatResultsAreRefused(t *testing.T) {
+	for _, expression := range []string{"1e22*1", "(-1e22)*1", "pow(2,100)"} {
+		for _, mode := range mathOutputModes {
+			t.Run(expression+"/"+mode.name, func(t *testing.T) {
+				code, stdout, stderr := runCLI(t, mathModeArgs(expression, mode.flag)...)
+				if code != 1 {
+					t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+				}
+				if !strings.Contains(stdout, expression) || !strings.Contains(stdout, "2^53") {
+					t.Errorf("error does not name the expression and 2^53 limit: %q", stdout)
+				}
+				if strings.Contains(stdout, "RESULT:") || strings.Contains(stdout, "\"result\"") {
+					t.Errorf("printed an inexact float64 answer: %q", stdout)
+				}
+			})
+		}
+	}
+}
+
+// TestMathExactPowerLimitAndSpecialBases defends the 32768-bit preflight. The
+// base 0, 1 and -1 cases prove that result size, not exponent size, controls
+// the refusal; the huge base-2 case also returns promptly instead of allocating.
+func TestMathExactPowerLimitAndSpecialBases(t *testing.T) {
+	allowed := new(big.Int).Exp(big.NewInt(2), big.NewInt(32767), nil).String()
+	code, stdout, stderr := runCLI(t, "math", "2**32767", "--plain", "--min")
+	if code != 0 || stdout != allowed+"\n" || stderr != "" {
+		t.Errorf("2**32767: exit %d stdout digits=%d stderr=%q", code, len(strings.TrimSpace(stdout)), stderr)
+		if stdout != allowed+"\n" {
+			t.Errorf("2**32767 produced the wrong exact integer")
+		}
+	}
+
+	for _, tc := range []struct {
+		expression string
+		result     string
+	}{
+		{expression: "0**(10**300)", result: "0"},
+		{expression: "1**(10**300)", result: "1"},
+		{expression: "(-1)**(10**300)", result: "1"},
+		{expression: "(-1)**(10**300+1)", result: "-1"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain", "--min")
+			if code != 0 || stdout != tc.result+"\n" || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want %q", code, stdout, stderr, tc.result+"\n")
+			}
+		})
+	}
+
+	for _, expression := range []string{"2**32768", "2**(10**300)"} {
+		t.Run(expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", expression, "--plain")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			if !strings.Contains(stdout, expression) || !strings.Contains(stdout, "32768-bit") {
+				t.Errorf("error does not name the expression and 32768-bit limit: %q", stdout)
+			}
+		})
+	}
+}
+
+// TestMathComputedZeroDivisorsKeepExistingErrors exercises divisors that are
+// not parser constants. The big.Int path must decline them before QuoRem or Rem
+// can panic, leaving expr's established division and modulo errors unchanged.
+func TestMathComputedZeroDivisorsKeepExistingErrors(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		message    string
+	}{
+		{expression: "1/(2-2)", message: "math: 1/(2-2): result is +Inf: division by zero or overflow"},
+		{expression: "1%(2-2)", message: "integer divide by zero"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain")
+			if code != 1 || !strings.Contains(stdout, tc.message) || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want error containing %q", code, stdout, stderr, tc.message)
+			}
+		})
+	}
+}
+
+// TestMathExactFloatBoundaryStillSucceeds is the known-good control for the
+// result guard: |v| == 2^53 is exactly representable and must not be refused.
+func TestMathExactFloatBoundaryStillSucceeds(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "math", "2**53*1.0", "--plain", "--min")
+	if code != 0 || stdout != "9007199254740992\n" || stderr != "" {
+		t.Errorf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
