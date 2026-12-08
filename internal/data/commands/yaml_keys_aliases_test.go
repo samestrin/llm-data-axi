@@ -136,6 +136,26 @@ func TestYAMLAliasChainReadsTheFirstAnchorWithoutExpandingItAll(t *testing.T) {
 	}
 }
 
+// Defends the in-progress guard against the completed cache. An anchor
+// redefined while its own name is still being expanded must cut off to nil
+// the same way a self-recursive alias does, but the completed cache was
+// consulted first, so `second: &x {self: *x}` after `first: &x old`
+// resolved `*x` to the stale record `old` and `yaml get second` answered
+// {"self":"old"} where the cut-off requires null.
+func TestYAMLRedefinedAnchorCutsOffWhileItIsExpanding(t *testing.T) {
+	dir := t.TempDir()
+	file := createTestYAML(t, dir, "first: &x old\nsecond: &x {self: *x}\n")
+	got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "second", "--json")
+	if want := `{"key":"second","value":{"self":null}}` + "\n"; got != want {
+		t.Errorf("get second: output %q, want %q; the alias resolved the redefined anchor's stale earlier value", got, want)
+	}
+	// The first definition keeps the value it was read with: redefining x
+	// later does not retroactively change what `first` answered.
+	if got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, "first", "--plain"); got != "first: old\n" {
+		t.Errorf("get first: output %q, want first: old", got)
+	}
+}
+
 // Defends the dry-run preview against the same reader: a preview on the
 // canonical tagged document reports the value under the decoded key, not a
 // preview of a key the caller did not type.
@@ -158,5 +178,48 @@ func TestYAMLDryRunPreviewsTheDecodedKey(t *testing.T) {
 	}
 	if len(preview.Changes) != 1 || preview.Changes[0].OldValue != "entry" || preview.Changes[0].NewValue != "new" {
 		t.Errorf("dry-run changes = %+v, want old entry and new value under the decoded key", preview.Changes)
+	}
+}
+
+// Defends the decoded key against a refusal the issue never asked for. A
+// key whose decoded value is null, a number or a bool is valid YAML, and
+// the typed decoder this reader replaced keyed it as a string, so `? *n`
+// on `n: &n null` must read as the key `null` — the spelling a plain
+// `? ~` key already reads as — rather than fail the whole read with
+// "mapping key *n is not a string".
+func TestYAMLDecodedScalarKeysReadAsStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		key     string
+	}{
+		{"alias to a null anchor", "n: &n null\n? *n\n: v\n", "null"},
+		{"explicit null key", "? ~\n: v\n", "null"},
+		{"plain numeric key", "5: v\n", "5"},
+		{"tagged numeric key", "? !!int 5\n: v\n", "5"},
+		{"plain bool key", "true: v\n", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := createTestYAML(t, dir, tc.content)
+			want := tc.key + ": v\n"
+			if got := runYAMLScalarCommand(t, "yaml", "get", "--file", file, tc.key, "--plain"); got != want {
+				t.Errorf("get %s: output %q, want %q", tc.key, got, want)
+			}
+		})
+	}
+}
+
+// Defends the refusal that stays, on a value the typed decoder also
+// refuses: a key that decodes to a mapping or a sequence failed its whole
+// read under the typed decoder ("found an invalid key for this map"), so
+// an alias key naming a mapping is refused here too rather than being
+// stringified into a key no YAML caller would type.
+func TestYAMLContainerKeysAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	file := createTestYAML(t, dir, "x: &m {a: b}\n? *m\n: v\n")
+	code, stdout, stderr := runCLI(t, "yaml", "get", "--file", file, "x")
+	if code == 0 || !strings.Contains(stdout+stderr, "mapping key") || !strings.Contains(stdout+stderr, "is not a string") {
+		t.Errorf("get on a mapping used as a key: exit %d, %q%q; want the container key refused", code, stdout, stderr)
 	}
 }

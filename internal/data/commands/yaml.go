@@ -576,6 +576,10 @@ Examples:
 			}
 
 			if !handled {
+				// Aliases in the decoded document share their anchor's
+				// expansion; detach them so setting through one key cannot
+				// write through another.
+				data = detachYAMLRootMap(data)
 				for i, key := range keys {
 					if err := setValueAtPath(data, key, values[i]); err != nil {
 						return fmt.Errorf("failed to set %s: %w", key, err)

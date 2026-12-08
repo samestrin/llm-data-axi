@@ -71,3 +71,22 @@ func TestYAMLDryRunStillPreviewsAMissingFile(t *testing.T) {
 		t.Errorf("the dry run wrote the file: %v", err)
 	}
 }
+
+// Defends the multiset half of the same branch: only set had a test that a
+// genuinely absent file still previews, so the multiset dry-run's
+// missing-file path (the one that substitutes an empty document) could
+// regress to a refusal while the whole suite stayed green.
+func TestYAMLMultisetDryRunStillPreviewsAMissingFile(t *testing.T) {
+	dir := realTempDir(t)
+	file := filepath.Join(dir, "absent.yaml")
+	code, stdout, stderr := runCLI(t, "yaml", "multiset", "--file", file, "--create", "a", "2", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("multiset dry-run on a missing file: exit %d, %q%q", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, `"old_value": null`) {
+		t.Errorf("multiset dry-run on a missing file: want old_value null, got %q", stdout)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the dry run wrote the file: %v", err)
+	}
+}
