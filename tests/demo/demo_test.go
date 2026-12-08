@@ -290,17 +290,27 @@ func TestDemoTapeReplays(t *testing.T) {
 	}
 }
 
-// Defends the render instruction the demo README owes the operator: the exact
-// command that reproduces the committed GIF. Written here because docs/ prose
-// drifts silently, and this one is the only route back to the recording.
-func TestDemoReadmeNamesTheRenderCommand(t *testing.T) {
+// Defends the render instruction the demo README and the release checklist owe
+// the operator: the exact command that reproduces the committed GIF. That
+// command is docs/demo/render.sh, which preflights the font and tools and runs
+// vhs itself, because a bare `vhs` call shipped a GIF in the fallback font
+// once. Written here because docs/ prose drifts silently, and this one is the
+// only route back to the recording.
+func TestDemoDocsNameTheRenderCommand(t *testing.T) {
 	body, err := os.ReadFile("../../docs/demo/README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"vhs docs/demo/llm-data.tape", "make build"} {
+	for _, want := range []string{"docs/demo/render.sh", "make build"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("docs/demo/README.md does not name %q", want)
 		}
+	}
+	checklist, err := os.ReadFile("../../docs/release-checklist.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(checklist), "docs/demo/render.sh") {
+		t.Errorf("docs/release-checklist.md does not name docs/demo/render.sh; a release must re-render through it, not a bare vhs call")
 	}
 }

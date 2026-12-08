@@ -27,7 +27,7 @@ make build
 
 ## Render it
 
-Requires `vhs`, which records through `ttyd` and `ffmpeg`:
+Run `docs/demo/render.sh` from the repository root. It requires `vhs`, which records through `ttyd` and `ffmpeg`:
 
 ```bash
 # macOS
@@ -36,14 +36,7 @@ brew install vhs ttyd ffmpeg
 sudo apt install ttyd ffmpeg && go install github.com/charmbracelet/vhs@latest
 ```
 
-Then, from the repository root:
-
-```bash
-make build
-vhs docs/demo/llm-data.tape
-```
-
-The tape sets the font to JetBrains Mono; install it first, because the fallback font is wide enough to wrap the `yaml get` line. That writes `docs/demo/llm-data.gif`. Commit it with the tape change. The session is under 30 seconds; if a change pushes it past that, trim a `Sleep`, not a command.
+`render.sh` checks the tools are installed, refuses to render when `fc-list` does not list the JetBrains Mono font, builds the binary the tape uses with `make build`, and then runs `vhs docs/demo/llm-data.tape`. The font check is there because vhs falls back to a serif font with no error when JetBrains Mono is missing, and a GIF was shipped that way once; install the font instead of relying on the fallback, because it is wide enough to wrap the `yaml get` line. The render writes `docs/demo/llm-data.gif`. Commit it with the tape change. The session is under 30 seconds; if a change pushes it past that, trim a `Sleep`, not a command.
 
 Re-render it when a command the demo shows, its output, or `docs/demo/example` changes. `docs/release-checklist.md` makes that part of each release.
 
