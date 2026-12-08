@@ -28,6 +28,8 @@ const setupHookCommand = "llm-data"
 // plugin's path without it is the user's own, and is never overwritten.
 const openCodePluginMarker = "// Managed by `llm-data setup`"
 
+var openCodePluginRel = filepath.Join(".opencode", "plugins", "llm-data.js")
+
 // openCodePluginTemplate is the OpenCode plugin, with %s standing for the
 // command as a JSON string literal. Its shape follows the reference plugin in
 // kunchenguid/axi packages/axi-sdk-js/src/hooks.ts: one default export that
@@ -779,7 +781,7 @@ func planCodex(dir, hook string) ([]setupPlan, error) {
 // the marker whose bytes differ, such as one naming a binary that has since
 // moved, is replaced. A file without the marker is refused and left as it is.
 func planOpenCode(dir, hook string) ([]setupPlan, error) {
-	rel := filepath.Join(".opencode", "plugins", "llm-data.js")
+	rel := openCodePluginRel
 	existing, err := readProjectFile(dir, rel)
 	if err != nil {
 		return nil, err
