@@ -330,9 +330,21 @@ Only files inside the project directory are written; the user-wide
 setup in the home directory itself is refused.
 Safe to run again: a second run changes no bytes and says so. Never prompts.
 
+With --uninstall, setup removes what it wrote for each --target: its
+SessionStart hooks (a settings file left empty is deleted), the Agent
+Skill and the OpenCode plugin when their content is still setup's, and
+directories left empty. Anything else is kept and reported as skipped
+with the reason: another tool's hooks, an edited skill, a plugin setup
+did not write, a directory that is not empty, and Codex's [features]
+hooks = true, which setup cannot tell was its own. --dry-run shows what
+would be removed. A second run changes nothing and says so.
+
 Examples:
   llm-data setup
   llm-data setup --dry-run
+  llm-data setup --uninstall
+  llm-data setup --uninstall --dry-run
+  llm-data setup --uninstall --target claude,codex,opencode
   llm-data setup --target claude
   llm-data setup --target claude,codex
   llm-data setup --target claude,codex,opencode

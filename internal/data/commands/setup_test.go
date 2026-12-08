@@ -1530,3 +1530,30 @@ func TestSetupUninstallSecondRunJSONChangedFalse(t *testing.T) {
 		t.Errorf("second uninstall changed=true with files %+v", res.Files)
 	}
 }
+
+// Defends setup --help describing --uninstall (epic 33). The flag list alone
+// names it, so the description and examples above "Flags:" are checked on
+// their own: help that only lists the flag tells a caller nothing about what
+// uninstall removes, what it keeps, or that --dry-run previews it.
+func TestSetupHelpDescribesUninstall(t *testing.T) {
+	code, stdout, _ := runCLI(t, "setup", "--help")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %q", code, stdout)
+	}
+	body, flags, ok := strings.Cut(stdout, "\nFlags:")
+	if !ok {
+		t.Fatalf("want a Flags: section in --help, got %q", stdout)
+	}
+	if !strings.Contains(flags, "--uninstall") {
+		t.Errorf("want the flag list to name --uninstall, got %q", flags)
+	}
+	for _, want := range []string{
+		"With --uninstall,",
+		"llm-data setup --uninstall\n",
+		"llm-data setup --uninstall --dry-run",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("want the help above Flags: to contain %q, got %q", want, body)
+		}
+	}
+}
