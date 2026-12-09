@@ -104,7 +104,9 @@ symlink already at a keyword's file name fails the run (exit 1,
 failed_writes) before any file is written.
 
 Respects .gitignore patterns by default and skips .git and dotfiles;
---no-gitignore searches everything. An unreadable .gitignore is exit 1.
+--no-gitignore also searches ignored, hidden and .git files (default-excluded
+directories such as node_modules still need --no-exclude). An unreadable
+.gitignore is exit 1.
 
 Examples:
   llm-data multigrep --path ./src --keywords "useState,useEffect" --extensions "ts,tsx"

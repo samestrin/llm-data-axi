@@ -73,7 +73,8 @@ are a usage error. --pattern is read in files mode only and --style in
 checkboxes mode only; either one passed in another mode is a usage error.
 
 In a directory, every mode respects .gitignore patterns and skips .git and
-dotfiles; --no-gitignore counts everything. An unreadable .gitignore is exit 1.
+dotfiles; --no-gitignore also counts ignored, hidden and .git files. An
+unreadable .gitignore is exit 1.
 
 Output fields (TOON and --json):
   count      the total

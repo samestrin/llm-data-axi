@@ -11,9 +11,11 @@ import (
 
 // gitignoreFixture builds a repository where every file holds "needle", so a
 // search's matched files are its file list. Of those files the rule keeps
-// keep.log (re-included by a negation), sub/a.txt and sub/deep/c.go, and
-// sub/.gitignore leaves out sub/deep/b.txt. It also leaves out x.log (ignored), build/ (an ignored directory), .hidden (a
-// dotfile) and .git, whose HEAD also holds "needle".
+// keep.log (re-included by a negation), sub/a.txt and sub/deep/c.go. It
+// leaves out x.log (ignored), build/ (an ignored directory), .hidden (a
+// dotfile) and .git, whose HEAD also holds "needle". sub/.gitignore leaves
+// out sub/deep/b.txt only when sub is the search root: no command reads a
+// .gitignore below the root yet, so the root case asserts nothing about it.
 func gitignoreFixture(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -182,8 +184,9 @@ func TestSearchCommandsAgreeOnGitignoredFileSet(t *testing.T) {
 
 // Defends --no-gitignore on multigrep: it is the root persistent flag, and
 // multigrep accepted it and ignored it, so ignored, hidden and .git files
-// stayed out with exit 0 and no word.
-func TestMultigrepNoGitignoreSearchesEverything(t *testing.T) {
+// stayed out with exit 0 and no word. Default-excluded directories are
+// --no-exclude's, not this flag's.
+func TestMultigrepNoGitignoreSearchesIgnoredHiddenAndGit(t *testing.T) {
 	root := gitignoreFixture(t)
 	t.Chdir(root)
 	var got struct {
@@ -307,6 +310,54 @@ func TestCountUnreadableGitignoreIsAnError(t *testing.T) {
 				continue
 			}
 			assertGitignoreError(t, code, stdout, gitignorePath)
+		}
+	}
+}
+
+// Defends count's non-recursive files mode, which lists the directory with a
+// glob rather than a walk: without the rule it counted x.log and .hidden
+// beside keep.log.
+func TestCountFilesWithoutRecursionFollowsGitignore(t *testing.T) {
+	root := gitignoreFixture(t)
+	t.Chdir(root)
+	// The root holds .gitignore, .hidden, x.log and keep.log.
+	for _, tc := range []struct {
+		extra []string
+		want  int
+	}{{nil, 1}, {[]string{"--no-gitignore"}, 4}} {
+		var got struct {
+			Count int `json:"count"`
+		}
+		args := append([]string{"count", "--mode", "files", "--path", "."}, tc.extra...)
+		runJSON(t, &got, args...)
+		if got.Count != tc.want {
+			t.Errorf("%v = %d, want %d", args, got.Count, tc.want)
+		}
+	}
+}
+
+// Defends count's recursive checkboxes mode against walking into .git: a
+// markdown file there was counted as the project's own.
+func TestCountCheckboxesSkipsGitUnlessNoGitignore(t *testing.T) {
+	root := gitignoreFixture(t)
+	for name, content := range map[string]string{".git/notes.md": "- [ ] git's\n", "keep.md": "- [x] kept\n"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(root)
+	for _, tc := range []struct {
+		extra     []string
+		unchecked int
+	}{{nil, 0}, {[]string{"--no-gitignore"}, 1}} {
+		var got struct {
+			Checked   int `json:"checked"`
+			Unchecked int `json:"unchecked"`
+		}
+		args := append([]string{"count", "--mode", "checkboxes", "-r", "--path", "."}, tc.extra...)
+		runJSON(t, &got, args...)
+		if got.Checked != 1 || got.Unchecked != tc.unchecked {
+			t.Errorf("%v counted %+v, want checked 1, unchecked %d", args, got, tc.unchecked)
 		}
 	}
 }
