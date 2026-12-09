@@ -544,10 +544,16 @@ func planCodexUninstall(dir string) ([]setupUninstallPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := readProjectFile(dir, configRel); err != nil {
+	config, err := readProjectFile(dir, configRel)
+	if err != nil {
 		return nil, err
 	}
-	plans = append(plans, setupUninstallPlan{rel: configRel, action: "skipped", reason: "features.hooks has unknown ownership; retained"})
+	configPlan := setupUninstallPlan{rel: configRel, action: "unchanged"}
+	if config != nil {
+		configPlan.action = "skipped"
+		configPlan.reason = "features.hooks has unknown ownership; retained"
+	}
+	plans = append(plans, configPlan)
 	dirs, err := planUninstallDirs(dir, []string{".codex"}, plans)
 	if err != nil {
 		return nil, err
