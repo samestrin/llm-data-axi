@@ -94,8 +94,10 @@ Examples:
 			}
 			// The scan expects "\n" after the fence's language, so a CRLF
 			// file would match no fence and report total: 0. Reading it as
-			// LF also keeps "\r" out of each block's code.
-			content = strings.ReplaceAll(content, "\r\n", "\n")
+			// LF also keeps "\r" out of each block's code. A leading byte
+			// order mark would keep a fence on line 1 from starting the line,
+			// so it is dropped as scanMarkdown drops it.
+			content = strings.ReplaceAll(strings.TrimPrefix(content, "\ufeff"), "\r\n", "\n")
 			result := MarkdownCodeblocksResult{Blocks: []MarkdownCodeblock{}}
 			for _, m := range markdownCodeblockRe.FindAllStringSubmatch(content, -1) {
 				if language != "" && !strings.EqualFold(m[1], language) {
