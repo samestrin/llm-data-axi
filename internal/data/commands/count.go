@@ -72,6 +72,9 @@ One mode per run: naming the same mode twice is fine, two different modes
 are a usage error. --pattern is read in files mode only and --style in
 checkboxes mode only; either one passed in another mode is a usage error.
 
+In a directory, every mode respects .gitignore patterns and skips .git and
+dotfiles; --no-gitignore counts everything. An unreadable .gitignore is exit 1.
+
 Output fields (TOON and --json):
   count      the total
   checked, unchecked, partial, percent   checkboxes mode only
