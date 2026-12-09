@@ -466,8 +466,6 @@ func runSetupUninstall(path string, targets []string, dryRun bool) (SetupResult,
 
 	var applyErr error
 	for _, p := range plans {
-		changed := p.action == "write" || p.action == "remove"
-		res.Changed = res.Changed || changed
 		file := SetupFile{Path: p.rel, Status: p.action, Reason: p.reason}
 		if applyErr != nil {
 			file.Status = "not_attempted"
@@ -497,6 +495,12 @@ func runSetupUninstall(path string, targets []string, dryRun bool) (SetupResult,
 			}
 		}
 		res.Files = append(res.Files, file)
+	}
+	for _, file := range res.Files {
+		switch file.Status {
+		case "removed", "wrote", "would_remove", "would_write":
+			res.Changed = true
+		}
 	}
 	return res, applyErr
 }
