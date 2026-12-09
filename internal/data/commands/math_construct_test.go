@@ -197,7 +197,7 @@ func TestMathEveryExprNodeKindHasAVerdict(t *testing.T) {
 			t.Errorf("%q parses to %v at the root, want %v", row.expression, got, reflect.TypeOf(row.node))
 		}
 
-		code, stdout, stderr := runCLI(t, "math", row.expression, "--plain")
+		code, stdout, stderr := runCLI(t, "math", "--plain", "--", row.expression)
 		if row.allowed {
 			if code != 0 || !strings.HasPrefix(stdout, "RESULT: ") {
 				t.Errorf("%q: exit %d stdout=%q stderr=%q, want a result", row.expression, code, stdout, stderr)
@@ -226,7 +226,7 @@ func TestMathRefusesAConstructNestedInsideArithmetic(t *testing.T) {
 		{"sqrt(len([1]))", "len()"},
 		{"max(1, 2 == 2 ? 3 : 4)", "?:"},
 	} {
-		code, stdout, _ := runCLI(t, "math", tc.expression, "--plain")
+		code, stdout, _ := runCLI(t, "math", "--plain", "--", tc.expression)
 		if code != 1 || !strings.Contains(stdout, tc.construct) || !strings.Contains(stdout, "not supported") {
 			t.Errorf("%q: exit %d stdout=%q, want a refusal naming %q", tc.expression, code, stdout, tc.construct)
 		}
