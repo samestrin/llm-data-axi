@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strings"
 
 	"github.com/expr-lang/expr"
@@ -38,6 +39,8 @@ Exact integers and float64:
   negative exponent, or a / with a remainder anywhere in the expression)
   makes the whole expression float64, and a float64 result or integer
   operand beyond 2^53 is refused with exit 1 rather than rounded.
+  Nothing else is evaluated: a comparison, ?:, a boolean, a string, a
+  name or any other function (int(), len()) is refused with exit 1.
 
 Note: For expressions starting with -, use quotes or = prefix:
   llm-data math "(-5 + 10)"
@@ -102,6 +105,17 @@ func runMath(cmd *cobra.Command, args []string) error {
 		},
 	}
 
+	tree, err := parser.Parse(expression)
+	if err != nil {
+		return fmt.Errorf("invalid expression: %v", err)
+	}
+	// Only arithmetic is checked for exactness below. Any other construct (a
+	// ternary, a comparison, int()) would reach expr.Run unchecked, where an
+	// integer is an int64 that wraps, so it is refused before anything runs.
+	if construct := unsupportedMathConstruct(tree.Node); construct != "" {
+		return fmt.Errorf("math: %s: %s is not supported: math takes numbers, + - * / %% ** and %s", expression, construct, strings.Join(mathHelpers, ", "))
+	}
+
 	// Compile and run expression
 	// Disable builtins that conflict with Go 1.24's new builtin functions
 	program, err := expr.Compile(expression,
@@ -113,11 +127,6 @@ func runMath(cmd *cobra.Command, args []string) error {
 		expr.DisableBuiltin("abs"),
 		expr.DisableBuiltin("round"),
 	)
-	if err != nil {
-		return fmt.Errorf("invalid expression: %v", err)
-	}
-
-	tree, err := parser.Parse(expression)
 	if err != nil {
 		return fmt.Errorf("invalid expression: %v", err)
 	}
@@ -205,6 +214,102 @@ const (
 	mathMaxExactInteger   = 1 << 53
 	mathMaxExactPowerBits = 32768
 )
+
+// mathHelpers are the functions math documents. A call to anything else is
+// refused, including expr's own builtins such as int() and len().
+var mathHelpers = []string{"abs", "round", "min", "max", "floor", "ceil", "sqrt", "pow"}
+
+// unsupportedMathConstruct names the outermost construct in node that math
+// does not evaluate, or returns "". The walk descends only into kinds
+// mathConstruct allows, so a kind it does not know is refused, never skipped.
+func unsupportedMathConstruct(node ast.Node) string {
+	construct, allowed := mathConstruct(node)
+	if !allowed {
+		return construct
+	}
+	var children []ast.Node
+	switch n := node.(type) {
+	case *ast.UnaryNode:
+		children = []ast.Node{n.Node}
+	case *ast.BinaryNode:
+		children = []ast.Node{n.Left, n.Right}
+	case *ast.CallNode:
+		children = n.Arguments
+	case *ast.BuiltinNode:
+		children = n.Arguments
+	}
+	for _, child := range children {
+		if construct := unsupportedMathConstruct(child); construct != "" {
+			return construct
+		}
+	}
+	return ""
+}
+
+// mathConstruct decides one node, not its children: allowed, or the name of
+// the construct for the error. Number literals, unary + and -, the six
+// arithmetic operators and calls to mathHelpers are allowed.
+func mathConstruct(node ast.Node) (string, bool) {
+	switch n := node.(type) {
+	case *ast.IntegerNode, *ast.FloatNode:
+		return "", true
+	case *ast.UnaryNode:
+		switch n.Operator {
+		case "-", "+":
+			return "", true
+		}
+		return "the " + n.Operator + " operator", false
+	case *ast.BinaryNode:
+		switch n.Operator {
+		case "+", "-", "*", "/", "%", "^":
+			return "", true
+		}
+		return "the " + n.Operator + " operator", false
+	case *ast.CallNode:
+		callee, ok := n.Callee.(*ast.IdentifierNode)
+		if !ok {
+			return "a method call", false
+		}
+		if slices.Contains(mathHelpers, callee.Value) {
+			return "", true
+		}
+		return "the function " + callee.Value + "()", false
+	case *ast.BuiltinNode:
+		if slices.Contains(mathHelpers, n.Name) {
+			return "", true
+		}
+		return "the function " + n.Name + "()", false
+	case *ast.NilNode:
+		return "nil", false
+	case *ast.IdentifierNode:
+		return "the name " + n.Value, false
+	case *ast.BoolNode:
+		return fmt.Sprintf("the boolean %v", n.Value), false
+	case *ast.StringNode:
+		return "a string", false
+	case *ast.ConstantNode:
+		return "a constant", false
+	case *ast.ChainNode:
+		return "?. optional chaining", false
+	case *ast.MemberNode:
+		return "member access", false
+	case *ast.SliceNode:
+		return "a slice", false
+	case *ast.ClosureNode:
+		return "a closure", false
+	case *ast.PointerNode:
+		return "the # pointer", false
+	case *ast.VariableDeclaratorNode:
+		return "let", false
+	case *ast.ConditionalNode:
+		return "the ?: conditional", false
+	case *ast.ArrayNode:
+		return "an array", false
+	case *ast.MapNode, *ast.PairNode:
+		return "a map", false
+	}
+	return fmt.Sprintf("%T", node), false
+}
 
 func exactInteger(node ast.Node, expression string) (*big.Int, bool, error) {
 	switch n := node.(type) {
