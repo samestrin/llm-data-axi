@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/samestrin/llm-data-axi/v2/internal/data/gitignore"
 	"github.com/samestrin/llm-data-axi/v2/internal/data/utils"
 	"github.com/samestrin/llm-data-axi/v2/pkg/output"
 	"github.com/spf13/cobra"
@@ -138,8 +139,15 @@ func runMultigrep(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid path: %w", err)
 	}
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
 		return fmt.Errorf("path does not exist: %s", path)
+	}
+
+	noGitignore, _ := cmd.Flags().GetBool("no-gitignore")
+	rule, err := newWalkRule(path, info != nil && info.IsDir(), noGitignore)
+	if err != nil {
+		return err
 	}
 
 	// Parse extensions
@@ -155,7 +163,7 @@ func runMultigrep(cmd *cobra.Command, args []string) error {
 	}
 
 	// Collect files to search
-	files, nonRegular := collectFiles(path, extensions)
+	files, nonRegular := collectFiles(rule, path, extensions)
 
 	// Definition patterns
 	defPatterns := []string{
@@ -400,7 +408,7 @@ func parseKeywords(s string) []string {
 	return keywords
 }
 
-func collectFiles(basePath string, extensions []string) (files, nonRegular []string) {
+func collectFiles(rule *walkRule, basePath string, extensions []string) (files, nonRegular []string) {
 	binaryExts := map[string]bool{
 		"exe": true, "dll": true, "so": true, "dylib": true, "bin": true,
 		"pyc": true, "pyo": true, "class": true, "jar": true, "zip": true,
@@ -410,12 +418,19 @@ func collectFiles(basePath string, extensions []string) (files, nonRegular []str
 
 	filepath.Walk(basePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
-			// Skip excluded directories
-			if info != nil && info.IsDir() && !multigrepNoExclude {
-				if utils.IsExcludedDir(info.Name()) {
+			if info != nil && info.IsDir() {
+				if rule.skipDir(path, info) {
+					return filepath.SkipDir
+				}
+				// .git is the .gitignore rule's to skip, not --no-exclude's:
+				// --no-gitignore searches it, as it does in grep.
+				if !multigrepNoExclude && info.Name() != ".git" && utils.IsExcludedDir(info.Name()) {
 					return filepath.SkipDir
 				}
 			}
+			return nil
+		}
+		if rule.skipFile(path, info) {
 			return nil
 		}
 
@@ -450,6 +465,42 @@ func collectFiles(basePath string, extensions []string) (files, nonRegular []str
 	})
 
 	return files, nonRegular
+}
+
+// walkRule is the rule grep and catfiles apply to a directory walk, for the
+// commands that share it: unless --no-gitignore is given, a .git below the
+// root is not entered, and dotfiles and the files the repository's .gitignore
+// files ignore are left out. A path named outright is never filtered.
+type walkRule struct {
+	root    string
+	ignorer *gitignore.Parser
+}
+
+// newWalkRule reads the rule for a walk of root. A .gitignore that cannot be
+// read is an error, not an empty one: going on would search everything it was
+// there to leave out.
+func newWalkRule(root string, isDir, noGitignore bool) (*walkRule, error) {
+	if noGitignore || !isDir {
+		return &walkRule{root: root}, nil
+	}
+	ignorer, err := gitignore.NewParser(root)
+	if err != nil {
+		return nil, err
+	}
+	return &walkRule{root: root, ignorer: ignorer}, nil
+}
+
+// skipDir reports whether a walk passes over directory path entirely.
+func (r *walkRule) skipDir(path string, info os.FileInfo) bool {
+	return skipGitDir(r.root, path, info, r.ignorer != nil)
+}
+
+// skipFile reports whether a walk leaves out file path.
+func (r *walkRule) skipFile(path string, info os.FileInfo) bool {
+	if r.ignorer == nil || path == r.root {
+		return false
+	}
+	return strings.HasPrefix(info.Name(), ".") || r.ignorer.IsIgnored(path)
 }
 
 // searchKeyword labels each match with its file's path relative to basePath.
