@@ -123,7 +123,11 @@ func runCatfiles(cmd *cobra.Command, args []string) error {
 		if info.IsDir() {
 			var ignorer *gitignore.Parser
 			if !catfilesNoGitignore {
-				ignorer, _ = gitignore.NewParser(absPath)
+				// A .gitignore that cannot be read is not an empty one: going
+				// on would search everything it was there to leave out.
+				if ignorer, err = gitignore.NewParser(absPath); err != nil {
+					return err
+				}
 			}
 
 			filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
