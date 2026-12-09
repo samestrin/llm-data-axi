@@ -104,7 +104,10 @@ func runStats(cmd *cobra.Command, args []string) error {
 
 	var ignorer *gitignore.Parser
 	if !statsNoGitignore {
-		ignorer, _ = gitignore.NewParser(path)
+		ignorer, err = gitignore.NewParser(path)
+		if err != nil {
+			return err
+		}
 	}
 
 	var totalFiles int
