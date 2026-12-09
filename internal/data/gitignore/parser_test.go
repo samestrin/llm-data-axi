@@ -514,3 +514,33 @@ func TestParserDeeperNegationOverridesRoot(t *testing.T) {
 		t.Error("deeper negation should not cancel the root rule for other files")
 	}
 }
+
+// TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories defends epic 35 F1:
+// a walk reads each directory's .gitignore as it enters it, except in a
+// directory the rules already ignore, which git never enters either. The
+// ignored directory's .gitignore is itself a directory, so reading it fails.
+func TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "build/\n")
+	writeFixtureFile(t, root, "sub/.gitignore", "*.txt\n")
+	if err := os.MkdirAll(filepath.Join(root, "build", ".gitignore"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	parser, err := NewParser(root)
+	if err != nil {
+		t.Fatalf("NewParser(%q): %v", root, err)
+	}
+	if parser.IsIgnored(filepath.Join(root, "sub", "a.txt")) {
+		t.Fatal("sub/.gitignore applied before the walk entered sub")
+	}
+	if err := parser.EnterDir(filepath.Join(root, "sub")); err != nil {
+		t.Fatalf("EnterDir(sub): %v", err)
+	}
+	if !parser.IsIgnored(filepath.Join(root, "sub", "a.txt")) {
+		t.Error("sub/a.txt not ignored after entering sub")
+	}
+	if err := parser.EnterDir(filepath.Join(root, "build")); err != nil {
+		t.Errorf("EnterDir(build) read the .gitignore of an ignored directory: %v", err)
+	}
+}

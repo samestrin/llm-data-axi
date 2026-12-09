@@ -168,7 +168,10 @@ func runMultigrep(cmd *cobra.Command, args []string) error {
 	}
 
 	// Collect files to search
-	files, nonRegular := collectFiles(rule, path, extensions)
+	files, nonRegular, err := collectFiles(rule, path, extensions)
+	if err != nil {
+		return err
+	}
 
 	// Definition patterns
 	defPatterns := []string{
@@ -413,7 +416,7 @@ func parseKeywords(s string) []string {
 	return keywords
 }
 
-func collectFiles(rule *walkRule, basePath string, extensions []string) (files, nonRegular []string) {
+func collectFiles(rule *walkRule, basePath string, extensions []string) (files, nonRegular []string, err error) {
 	binaryExts := map[string]bool{
 		"exe": true, "dll": true, "so": true, "dylib": true, "bin": true,
 		"pyc": true, "pyo": true, "class": true, "jar": true, "zip": true,
@@ -421,7 +424,7 @@ func collectFiles(rule *walkRule, basePath string, extensions []string) (files, 
 		"gif": true, "ico": true, "svg": true, "woff": true, "woff2": true,
 	}
 
-	filepath.Walk(basePath, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(basePath, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			if info != nil && info.IsDir() {
 				if rule.skipDir(path, info) {
@@ -431,6 +434,9 @@ func collectFiles(rule *walkRule, basePath string, extensions []string) (files, 
 				// --no-gitignore searches it, as it does in grep.
 				if !multigrepNoExclude && info.Name() != ".git" && utils.IsExcludedDir(info.Name()) {
 					return filepath.SkipDir
+				}
+				if err == nil {
+					return rule.enterDir(path)
 				}
 			}
 			return nil
@@ -468,8 +474,11 @@ func collectFiles(rule *walkRule, basePath string, extensions []string) (files, 
 		files = append(files, path)
 		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return files, nonRegular
+	return files, nonRegular, nil
 }
 
 // walkRule is the rule grep and catfiles apply to a directory walk, for the
@@ -498,6 +507,36 @@ func newWalkRule(root string, isDir, noGitignore bool) (*walkRule, error) {
 // skipDir reports whether a walk passes over directory path entirely.
 func (r *walkRule) skipDir(path string, info os.FileInfo) bool {
 	return skipGitDir(r.root, path, info, r.ignorer != nil)
+}
+
+// enterDir reads the .gitignore of directory path as a walk enters it. One
+// that cannot be read is an error, as at the root.
+func (r *walkRule) enterDir(path string) error {
+	if r.ignorer == nil {
+		return nil
+	}
+	return r.ignorer.EnterDir(path)
+}
+
+// enterDirsTo reads the .gitignore of each directory from the root down to
+// the one holding path, for a listing that reaches below the root without a
+// walk.
+func (r *walkRule) enterDirsTo(path string) error {
+	if r.ignorer == nil {
+		return nil
+	}
+	rel, err := filepath.Rel(r.root, filepath.Dir(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	dir := r.root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		dir = filepath.Join(dir, part)
+		if err := r.ignorer.EnterDir(dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // skipFile reports whether a walk leaves out file path.
