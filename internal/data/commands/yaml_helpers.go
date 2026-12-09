@@ -398,6 +398,50 @@ func yamlMergeMapping(result map[string]interface{}, value interface{}) error {
 	}
 }
 
+// yamlIntTagValue reads a !!int scalar exactly. goccy's decode into an int64
+// accepted an out-of-range or fractional value through a float conversion,
+// so !!int 18446744073709551616 read as -9223372036854775808 and !!int 3.7
+// as 3. The spellings it read correctly still read: _ separators, a sign,
+// 0x 0o 0b, a leading 0 before octal digits as octal (017 is 15, 08 is 8),
+// and a decimal or exponent form whose value is an integer (1e3 is 1000).
+func yamlIntTagValue(text string) (*big.Int, bool) {
+	digits := strings.ReplaceAll(text, "_", "")
+	sign := ""
+	if digits != "" && (digits[0] == '+' || digits[0] == '-') {
+		sign, digits = digits[:1], digits[1:]
+	}
+	lower := strings.ToLower(digits)
+	base := 0
+	switch {
+	case strings.HasPrefix(lower, "0x"), strings.HasPrefix(lower, "0o"), strings.HasPrefix(lower, "0b"):
+		base = 0
+	case len(digits) > 1 && digits[0] == '0' && strings.Trim(digits, "01234567") == "":
+		digits, base = "0o"+digits[1:], 0
+	default:
+		// big.Rat also reads a second sign and a/b, which no integer spells.
+		if digits == "" || !strings.ContainsRune("0123456789.", rune(digits[0])) || strings.Contains(digits, "/") {
+			return nil, false
+		}
+		value, ok := new(big.Rat).SetString(digits)
+		if !ok || !value.IsInt() {
+			return nil, false
+		}
+		integer := new(big.Int).Set(value.Num())
+		if sign == "-" {
+			integer.Neg(integer)
+		}
+		return integer, true
+	}
+	integer, ok := new(big.Int).SetString(digits, base)
+	if !ok {
+		return nil, false
+	}
+	if sign == "-" {
+		integer.Neg(integer)
+	}
+	return integer, true
+}
+
 func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}, error) {
 	switch tag {
 	case "!!map":
@@ -424,16 +468,18 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!int value is not a scalar")
 		}
-		text = strings.TrimSpace(text)
-		var signed int64
-		if err := yaml.Unmarshal([]byte(text), &signed); err == nil {
-			return signed, nil
+		integer, ok := yamlIntTagValue(strings.TrimSpace(text))
+		if !ok {
+			return nil, fmt.Errorf("invalid !!int value %s", node.Value.String())
 		}
-		var unsigned uint64
-		if err := yaml.Unmarshal([]byte(text), &unsigned); err == nil {
-			return unsigned, nil
+		switch {
+		case integer.IsInt64():
+			return integer.Int64(), nil
+		case integer.IsUint64():
+			return integer.Uint64(), nil
 		}
-		return nil, fmt.Errorf("invalid !!int value %s", node.Value.String())
+		// Beyond both machine ranges, as an untagged integer is read.
+		return json.Number(integer.String()), nil
 	case "!!bool":
 		text, ok := yamlTagScalarText(node.Value)
 		if !ok {
