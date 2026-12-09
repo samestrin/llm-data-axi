@@ -72,6 +72,10 @@ One mode per run: naming the same mode twice is fine, two different modes
 are a usage error. --pattern is read in files mode only and --style in
 checkboxes mode only; either one passed in another mode is a usage error.
 
+In a directory, every mode respects .gitignore patterns and skips .git and
+dotfiles; --no-gitignore also counts ignored, hidden and .git files. An
+unreadable .gitignore is exit 1.
+
 Output fields (TOON and --json):
   count      the total
   checked, unchecked, partial, percent   checkboxes mode only
@@ -138,13 +142,19 @@ func runCount(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	noGitignore, _ := cmd.Flags().GetBool("no-gitignore")
+	rule, err := newWalkRule(target, info.IsDir(), noGitignore)
+	if err != nil {
+		return err
+	}
+
 	switch mode {
 	case "checkboxes":
-		return runCountCheckboxes(cmd, target, info)
+		return runCountCheckboxes(cmd, rule, target, info)
 	case "lines":
-		return runCountLines(cmd, target, info)
+		return runCountLines(cmd, rule, target, info)
 	default: // "files"; the mode was validated above
-		return runCountFiles(cmd, target, info)
+		return runCountFiles(cmd, rule, target, info)
 	}
 }
 
@@ -231,7 +241,7 @@ func noPositionalArgs(help string) cobra.PositionalArgs {
 	}
 }
 
-func runCountCheckboxes(cmd *cobra.Command, target string, info os.FileInfo) error {
+func runCountCheckboxes(cmd *cobra.Command, rule *walkRule, target string, info os.FileInfo) error {
 	var filesToCheck []string
 
 	if info.IsDir() {
@@ -240,7 +250,7 @@ func runCountCheckboxes(cmd *cobra.Command, target string, info os.FileInfo) err
 			pattern = "**/*.md"
 		}
 		matches, _ := filepath.Glob(filepath.Join(target, pattern))
-		filesToCheck = matches
+		filesToCheck = keptByRule(rule, matches)
 
 		// For recursive, use Walk
 		if countRecursive {
@@ -249,7 +259,10 @@ func runCountCheckboxes(cmd *cobra.Command, target string, info os.FileInfo) err
 				if err != nil {
 					return nil
 				}
-				if !info.IsDir() && strings.HasSuffix(path, ".md") {
+				if rule.skipDir(path, info) {
+					return filepath.SkipDir
+				}
+				if !info.IsDir() && strings.HasSuffix(path, ".md") && !rule.skipFile(path, info) {
 					filesToCheck = append(filesToCheck, path)
 				}
 				return nil
@@ -379,6 +392,19 @@ func countFilesZeroHelp(pattern string) []string {
 	return append(help, "Run `llm-data tree --path <dir>` to see what the directory holds")
 }
 
+// keptByRule returns the paths of a listing that rule does not leave out. A
+// path that cannot be stat'ed stays, as dropSpecialFiles keeps it.
+func keptByRule(rule *walkRule, paths []string) []string {
+	var kept []string
+	for _, p := range paths {
+		if info, err := os.Lstat(p); err == nil && rule.skipFile(p, info) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept
+}
+
 // dropSpecialFiles removes the FIFOs, devices and sockets from files and
 // returns how many it removed. A file that cannot be stat'ed stays, as before.
 func dropSpecialFiles(files []string) ([]string, int) {
@@ -415,7 +441,7 @@ func stripFencedCodeBlocks(content string) string {
 	return strings.Join(result, "\n")
 }
 
-func runCountLines(cmd *cobra.Command, target string, info os.FileInfo) error {
+func runCountLines(cmd *cobra.Command, rule *walkRule, target string, info os.FileInfo) error {
 	var filesToCheck []string
 
 	if info.IsDir() {
@@ -424,18 +450,23 @@ func runCountLines(cmd *cobra.Command, target string, info os.FileInfo) error {
 				if err != nil {
 					return nil
 				}
-				if !info.IsDir() {
+				if rule.skipDir(path, info) {
+					return filepath.SkipDir
+				}
+				if !info.IsDir() && !rule.skipFile(path, info) {
 					filesToCheck = append(filesToCheck, path)
 				}
 				return nil
 			})
 		} else {
 			entries, _ := os.ReadDir(target)
+			var names []string
 			for _, e := range entries {
 				if !e.IsDir() {
-					filesToCheck = append(filesToCheck, filepath.Join(target, e.Name()))
+					names = append(names, filepath.Join(target, e.Name()))
 				}
 			}
+			filesToCheck = keptByRule(rule, names)
 		}
 	} else {
 		filesToCheck = []string{target}
@@ -471,7 +502,7 @@ func runCountLines(cmd *cobra.Command, target string, info os.FileInfo) error {
 	})
 }
 
-func runCountFiles(cmd *cobra.Command, target string, info os.FileInfo) error {
+func runCountFiles(cmd *cobra.Command, rule *walkRule, target string, info os.FileInfo) error {
 	if !info.IsDir() {
 		result := CountFilesResult{Count: 1}
 		formatter := output.New(countJSON, countMinimal, cmd.OutOrStdout())
@@ -492,7 +523,10 @@ func runCountFiles(cmd *cobra.Command, target string, info os.FileInfo) error {
 			if err != nil {
 				return nil
 			}
-			if !info.IsDir() {
+			if rule.skipDir(path, info) {
+				return filepath.SkipDir
+			}
+			if !info.IsDir() && !rule.skipFile(path, info) {
 				if pattern == "*" || pattern == "**/*" {
 					count++
 				} else {
@@ -507,7 +541,7 @@ func runCountFiles(cmd *cobra.Command, target string, info os.FileInfo) error {
 		_ = pattern // silence unused variable warning in cases where we don't use it
 	} else {
 		matches, _ := filepath.Glob(filepath.Join(target, pattern))
-		for _, m := range matches {
+		for _, m := range keptByRule(rule, matches) {
 			info, err := os.Stat(m)
 			if err == nil && !info.IsDir() {
 				count++
