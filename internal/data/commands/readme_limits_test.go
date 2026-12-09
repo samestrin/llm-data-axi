@@ -337,3 +337,70 @@ func TestReadmeLimitsDescribeSetupUninstall(t *testing.T) {
 		}
 	}
 }
+
+// readmeGitignoreBullet returns the Limits bullet that states the .gitignore
+// rule. A missing or renamed bullet fails the caller rather than matching "".
+func readmeGitignoreBullet(t *testing.T) string {
+	t.Helper()
+	for _, line := range strings.Split(readmeFileSection(t, "Limits"), "\n") {
+		if strings.HasPrefix(line, "- `grep`") && strings.Contains(line, ".gitignore") {
+			return line
+		}
+	}
+	t.Fatal("README.md ## Limits has no bullet starting with - `grep` that states the .gitignore rule")
+	return ""
+}
+
+// Defends epic 35 T6: the README used to say "search and directory commands
+// respect .gitignore", which over-claimed (discover-tests, detect and highest
+// read no .gitignore) and never said which files are read. The bullet must
+// name exactly the commands that follow the rule, say the repository's
+// .gitignore files are read from the root down, and say .git/info/exclude and
+// the global excludes file are not, so removing or rewording the sentence
+// fails here.
+func TestReadmeLimitsStateTheGitignoreRule(t *testing.T) {
+	bullet := readmeGitignoreBullet(t)
+	for _, p := range []string{
+		"`.gitignore` file",
+		"root down",
+		"`.git/info/exclude`",
+		"global excludes",
+		"`--no-gitignore`",
+		"exit 1",
+	} {
+		if !strings.Contains(bullet, p) {
+			t.Errorf("README.md ## Limits .gitignore bullet does not state %q:\n%s", p, bullet)
+		}
+	}
+
+	followers := []string{"catfiles", "count", "grep", "multigrep", "stats", "tree"}
+	for _, cmd := range followers {
+		if !strings.Contains(bullet, "`"+cmd+"`") {
+			t.Errorf("README.md ## Limits .gitignore bullet does not name `%s`, which follows the rule:\n%s", cmd, bullet)
+		}
+	}
+	for _, cmd := range []string{"discover-tests", "detect", "highest"} {
+		if !strings.Contains(bullet, "`"+cmd+"`") {
+			t.Errorf("README.md ## Limits .gitignore bullet does not name `%s` as a command that reads no .gitignore:\n%s", cmd, bullet)
+		}
+	}
+
+	// The bullet's two lists must match what each command's own help says,
+	// so a command that gains or loses the rule fails here, not in a search.
+	root := NewRootCmd()
+	for _, c := range []struct {
+		names   []string
+		follows bool
+	}{{followers, true}, {[]string{"discover-tests", "detect", "highest"}, false}} {
+		for _, name := range c.names {
+			cmd, _, err := root.Find([]string{name})
+			if err != nil || cmd.Name() != name {
+				t.Errorf("README names `%s`, but it is not a command", name)
+				continue
+			}
+			if got := strings.Contains(cmd.Long+cmd.Example, "gitignore"); got != c.follows {
+				t.Errorf("README says `%s` follows the .gitignore rule = %v, but its help mentions gitignore = %v", name, c.follows, got)
+			}
+		}
+	}
+}
