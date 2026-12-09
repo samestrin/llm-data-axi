@@ -232,3 +232,31 @@ func TestMathRefusesAConstructNestedInsideArithmetic(t *testing.T) {
 		}
 	}
 }
+
+// mathUnknownNode stands in for a node kind expr might add in a later
+// version: embedding ast.Node satisfies the interface without being any kind
+// mathConstruct knows.
+type mathUnknownNode struct{ ast.Node }
+
+// TestMathRefusesAnUnknownNodeKind defends the walk being total: a node kind
+// mathConstruct does not recognise must be refused and named, never allowed
+// through to expr.Run, whether it is the root or nested inside arithmetic.
+func TestMathRefusesAnUnknownNodeKind(t *testing.T) {
+	unknown := &mathUnknownNode{}
+	construct, allowed := mathConstruct(unknown)
+	if allowed {
+		t.Fatalf("mathConstruct allowed an unknown node kind")
+	}
+	if !strings.Contains(construct, "mathUnknownNode") {
+		t.Errorf("construct %q does not name the unknown kind", construct)
+	}
+	for _, node := range []ast.Node{
+		unknown,
+		&ast.BinaryNode{Operator: "+", Left: &ast.IntegerNode{Value: 1}, Right: unknown},
+		&ast.CallNode{Callee: &ast.IdentifierNode{Value: "abs"}, Arguments: []ast.Node{unknown}},
+	} {
+		if got := unsupportedMathConstruct(node); !strings.Contains(got, "mathUnknownNode") {
+			t.Errorf("unsupportedMathConstruct(%T) = %q, want the unknown kind refused", node, got)
+		}
+	}
+}
