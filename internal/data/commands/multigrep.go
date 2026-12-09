@@ -497,7 +497,7 @@ func (r *walkRule) skipDir(path string, info os.FileInfo) bool {
 
 // skipFile reports whether a walk leaves out file path.
 func (r *walkRule) skipFile(path string, info os.FileInfo) bool {
-	if r.ignorer == nil || path == r.root {
+	if r.ignorer == nil {
 		return false
 	}
 	return strings.HasPrefix(info.Name(), ".") || r.ignorer.IsIgnored(path)
