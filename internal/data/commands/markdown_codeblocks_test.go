@@ -470,3 +470,15 @@ func TestMarkdownCodeblocksReadsCRLFFiles(t *testing.T) {
 		t.Errorf("--list --language go on a CRLF file = %+v, want the one go block", l)
 	}
 }
+
+// Defends a finding from reviewing the v2.2.0 gate: the other markdown
+// subcommands drop a leading UTF-8 byte order mark, but codeblocks did not,
+// so a fence on the first line of a BOM file missed the ^ anchor and the
+// file reported total: 0 with exit 0.
+func TestMarkdownCodeblocksReadsAFileWithABOM(t *testing.T) {
+	r := codeblocksJSON(t, writeMarkdown(t, "bom.md", "\xef\xbb\xbf```go\r\nfmt.Println(1)\r\n```\r\n"))
+	want := []MarkdownCodeblock{{Number: 1, Language: "go", Code: "fmt.Println(1)"}}
+	if !codeblocksEqual(r.Blocks, want) || r.Total != 1 {
+		t.Fatalf("blocks = %+v total %d, want %+v total 1", r.Blocks, r.Total, want)
+	}
+}
