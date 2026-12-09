@@ -137,7 +137,10 @@ func runTree(cmd *cobra.Command, args []string) error {
 
 	// Set up gitignore parser
 	if !treeNoGitignore {
-		builder.ignorer, _ = gitignore.NewParser(path)
+		builder.ignorer, err = gitignore.NewParser(path)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Compile exclude patterns
