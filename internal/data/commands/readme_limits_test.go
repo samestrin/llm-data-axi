@@ -369,6 +369,12 @@ func TestReadmeLimitsStateTheGitignoreRule(t *testing.T) {
 		"`.git/info/exclude`",
 		"global excludes",
 		"`--no-gitignore`",
+		// The root is found from the searched path itself upward: searching
+		// the repository root, which holds .git, is the common case.
+		"at or above the searched path",
+		// tree also excludes .git through its default excludes, so
+		// --no-gitignore alone does not list .git there.
+		"`--no-default-excludes`",
 		"exit 1",
 	} {
 		if !strings.Contains(bullet, p) {
