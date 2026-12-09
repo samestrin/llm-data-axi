@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`math` returns an exact integer or refuses to print one.** `math` ran `**` and `/` through float64 even when every operand was an integer and printed the result as if it were exact: `2**53+1` printed `9007199254740992` (true: `9007199254740993`), `3**40` printed `12157665459056929000` (true: `12157665459056928801`), and `9223372036854775807+1` wrapped to `-9223372036854775808`, all with exit 0. Every expression whose operands are all integers and whose operator is `+`, `-`, `*`, `%`, a `/` that divides evenly or a `**` with a non-negative exponent now computes with `math/big` and prints the exact integer in every format, however large. A division that does not divide evenly, a negative exponent or any float operand stays float64, and a number float64 cannot hold exactly is never printed as if it were: a float64 result above 2^53 in magnitude, an integer operand outside [-2^53, 2^53] that would flow into float64 arithmetic or a helper and an exact `**` result over 32768 bits are refused with exit 1 naming the expression and the limit, so `10**300` succeeds as an exact integer while `1e22*1` is refused. (epic 36)
+
 ## [2.2.0] - 2026-12-08
 
 ### Added
