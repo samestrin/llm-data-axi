@@ -11,11 +11,10 @@ import (
 
 // gitignoreFixture builds a repository where every file holds "needle", so a
 // search's matched files are its file list. Of those files the rule keeps
-// keep.log (re-included by a negation), sub/a.txt and sub/deep/c.go. It
-// leaves out x.log (ignored), build/ (an ignored directory), .hidden (a
-// dotfile) and .git, whose HEAD also holds "needle". sub/.gitignore leaves
-// out sub/deep/b.txt only when sub is the search root: no command reads a
-// .gitignore below the root yet, so the root case asserts nothing about it.
+// keep.log (re-included by a negation) and sub/deep/c.go. It leaves out x.log
+// (ignored), build/ (an ignored directory), .hidden (a dotfile), .git, whose
+// HEAD also holds "needle", and sub/a.txt and sub/deep/b.txt, which
+// sub/.gitignore ignores wherever the search starts.
 func gitignoreFixture(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -29,7 +28,7 @@ func gitignoreFixture(t *testing.T) string {
 		"x.log":          "needle\n",
 		"keep.log":       "needle\n",
 		"build/z.go":     "needle\n",
-		"sub/.gitignore": "b.txt\n",
+		"sub/.gitignore": "*.txt\n",
 		"sub/a.txt":      "needle\n",
 		"sub/deep/b.txt": "needle\n",
 		"sub/deep/c.go":  "needle\n",
@@ -143,7 +142,9 @@ func fileSets(t *testing.T) (lists map[string][]string, counts map[string]int) {
 // Defends epic 35's one rule: multigrep searched x.log, which .gitignore
 // ignores and grep skips, and count -r counted every file of .git, so the
 // same tree had a different file set depending on the command asked. Every
-// command must agree, from the repository root and from a subdirectory.
+// command must agree, from the repository root and from a subdirectory. It
+// also defends epic 35 F1: no walk read a .gitignore below the search root,
+// so sub/.gitignore left out sub/a.txt from sub and not from the root.
 func TestSearchCommandsAgreeOnGitignoredFileSet(t *testing.T) {
 	root := gitignoreFixture(t)
 	for _, tc := range []struct {
@@ -151,8 +152,8 @@ func TestSearchCommandsAgreeOnGitignoredFileSet(t *testing.T) {
 		included []string
 		excluded []string
 	}{
-		{".", []string{"keep.log", "sub/a.txt", "sub/deep/c.go"}, []string{"x.log", "build/z.go", ".hidden", ".git/HEAD"}},
-		{"sub", []string{"a.txt", "deep/c.go"}, []string{"deep/b.txt"}},
+		{".", []string{"keep.log", "sub/deep/c.go"}, []string{"x.log", "build/z.go", ".hidden", ".git/HEAD", "sub/a.txt", "sub/deep/b.txt"}},
+		{"sub", []string{"deep/c.go"}, []string{"a.txt", "deep/b.txt"}},
 	} {
 		t.Run(tc.dir, func(t *testing.T) {
 			t.Chdir(filepath.Join(root, tc.dir))
@@ -359,5 +360,89 @@ func TestCountCheckboxesSkipsGitUnlessNoGitignore(t *testing.T) {
 		if got.Checked != 1 || got.Unchecked != tc.unchecked {
 			t.Errorf("%v counted %+v, want checked 1, unchecked %d", args, got, tc.unchecked)
 		}
+	}
+}
+
+// nestedGitignoreArgs is every directory command, in each form that walks
+// below the root, run on dir.
+func nestedGitignoreArgs(dir string) [][]string {
+	args := [][]string{
+		{"grep", "needle", dir},
+		{"catfiles", dir},
+		{"tree", "--path", dir},
+		{"stats", "--path", dir},
+		{"multigrep", "--path", dir, "--keywords", "needle"},
+	}
+	for _, mode := range []string{"files", "lines", "checkboxes"} {
+		args = append(args, []string{"count", "--mode", mode, "-r", "--path", dir})
+	}
+	return args
+}
+
+// commandName names a run of nestedGitignoreArgs: the command, and the mode
+// for count.
+func commandName(args []string) string {
+	if args[0] == "count" {
+		return "count " + args[2]
+	}
+	return args[0]
+}
+
+// writeUnreadableGitignore writes a mode-000 .gitignore in dir and skips the
+// test when the user running it can read the file anyway.
+func writeUnreadableGitignore(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(path, []byte("*.txt\n"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0644) })
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("running as a user that reads mode-000 files")
+	}
+	return path
+}
+
+// Defends epic 35 F1's error path: once a walk reads the .gitignore of each
+// directory it enters, one it cannot read is not an empty one. Going on would
+// search everything it was there to leave out, with exit 0.
+func TestNestedUnreadableGitignoreIsAnError(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n- [ ] a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitignorePath := writeUnreadableGitignore(t, filepath.Join(dir, "sub"))
+	if err := os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("needle\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range nestedGitignoreArgs(dir) {
+		t.Run(commandName(args), func(t *testing.T) {
+			code, stdout, _ := runCLI(t, append(args, "--json")...)
+			assertGitignoreError(t, code, stdout, gitignorePath)
+		})
+	}
+}
+
+// Defends the other half of F1's rule: a directory the rules ignore is not
+// entered, so its .gitignore is never read and cannot fail the run.
+func TestGitignoreInIgnoredDirectoryIsNotRead(t *testing.T) {
+	root := gitignoreFixture(t)
+	writeUnreadableGitignore(t, filepath.Join(root, "build"))
+	for _, args := range nestedGitignoreArgs(root) {
+		t.Run(commandName(args), func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, append(args, "--json")...)
+			if code != 0 {
+				t.Errorf("exit %d, want 0\nstdout: %s\nstderr: %s", code, stdout, stderr)
+			}
+			if strings.Contains(stdout, "build") {
+				t.Errorf("build/ is ignored and must not appear: %s", stdout)
+			}
+		})
 	}
 }
