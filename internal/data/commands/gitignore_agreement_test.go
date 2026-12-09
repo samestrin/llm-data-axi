@@ -363,7 +363,7 @@ func TestCountCheckboxesSkipsGitUnlessNoGitignore(t *testing.T) {
 	}
 }
 
-// nestedGitignoreArgs is every directory command, in each form that walks
+// nestedGitignoreArgs is every directory command, in each form that reaches
 // below the root, run on dir.
 func nestedGitignoreArgs(dir string) [][]string {
 	args := [][]string{
@@ -376,14 +376,15 @@ func nestedGitignoreArgs(dir string) [][]string {
 	for _, mode := range []string{"files", "lines", "checkboxes"} {
 		args = append(args, []string{"count", "--mode", mode, "-r", "--path", dir})
 	}
-	return args
+	// A pattern into sub lists it with a glob, not a walk.
+	return append(args, []string{"count", "--mode", "files", "--pattern", "sub/*", "--path", dir})
 }
 
 // commandName names a run of nestedGitignoreArgs: the command, and the mode
 // for count.
 func commandName(args []string) string {
 	if args[0] == "count" {
-		return "count " + args[2]
+		return "count " + args[2] + " " + args[3]
 	}
 	return args[0]
 }
@@ -444,5 +445,20 @@ func TestGitignoreInIgnoredDirectoryIsNotRead(t *testing.T) {
 				t.Errorf("build/ is ignored and must not appear: %s", stdout)
 			}
 		})
+	}
+}
+
+// Defends count's non-recursive files mode against the same gap: a --pattern
+// that reaches into sub lists sub's files with a glob rather than a walk, and
+// counted sub/a.txt, which sub/.gitignore ignores.
+func TestCountPatternBelowRootFollowsNestedGitignore(t *testing.T) {
+	root := gitignoreFixture(t)
+	t.Chdir(root)
+	var got struct {
+		Count int `json:"count"`
+	}
+	runJSON(t, &got, "count", "--mode", "files", "--pattern", "sub/*.txt", "--path", ".")
+	if got.Count != 0 {
+		t.Errorf("count --pattern sub/*.txt = %d, want 0: sub/.gitignore ignores *.txt", got.Count)
 	}
 }
