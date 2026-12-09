@@ -163,3 +163,12 @@ func TestCatfilesEmptyArgs(t *testing.T) {
 		t.Fatal("expected error for no arguments")
 	}
 }
+
+// Defends catfiles against discarding NewParser's error: an unreadable
+// .gitignore became an empty matcher, so nothing was ignored and the run
+// exited 0.
+func TestCatfilesUnreadableGitignoreIsAnError(t *testing.T) {
+	dir, gitignorePath := unreadableGitignoreDir(t)
+	code, stdout, _ := runCLI(t, "catfiles", dir, "--json")
+	assertGitignoreError(t, code, stdout, gitignorePath)
+}
