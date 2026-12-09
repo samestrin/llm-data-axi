@@ -1166,7 +1166,8 @@ func TestSetupUninstallMissingCodexConfigIsUnchanged(t *testing.T) {
 }
 
 // Defends entry-level ownership inside a shared hook group: uninstall removes
-// only setup's command, never the user's neighbouring command or its group.
+// only setup's command, never the user's neighbouring command or its group,
+// and reports changed=true for the resulting settings rewrite.
 func TestSetupUninstallPreservesForeignEntriesInMixedGroup(t *testing.T) {
 	project, _ := setupEnv(t)
 	before := `{
@@ -1197,6 +1198,7 @@ func TestSetupUninstallPreservesForeignEntriesInMixedGroup(t *testing.T) {
 }
 `
 	writeSettings(t, project, mixed)
+	writeProjectFile(t, skillPath(project), "foreign skill\n")
 	var shape struct {
 		Hooks struct {
 			SessionStart []json.RawMessage `json:"SessionStart"`
@@ -1210,14 +1212,29 @@ func TestSetupUninstallPreservesForeignEntriesInMixedGroup(t *testing.T) {
 		t.Fatalf("mixed-group fixture is invalid: groups = %d, commands = %v", len(shape.Hooks.SessionStart), installed)
 	}
 
-	out, err := runSetupCmd(t, "--path", project, "--target", "claude", "--uninstall")
+	out, err := runSetupCmd(t, "--path", project, "--target", "claude", "--uninstall", "--json")
 	if err != nil {
 		t.Fatalf("setup --uninstall: %v", err)
 	}
+	var res SetupResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("setup --uninstall --json: %v\n%s", err, out)
+	}
+	if !res.Changed {
+		t.Errorf("settings was rewritten but changed=false: %+v", res.Files)
+	}
 	assertJSONValueEqual(t, readFile(t, settingsPath(project)), []byte(before))
-	if !strings.Contains(out, "skipped "+filepath.Join(".claude", "settings.json")) ||
-		!strings.Contains(out, `hook "echo keep" not written by setup`) {
-		t.Errorf("foreign command in setup's group was not reported skipped:\n%s", out)
+	settingsRel := filepath.Join(".claude", "settings.json")
+	wrote, skipped := false, false
+	for _, f := range res.Files {
+		if f.Path != settingsRel {
+			continue
+		}
+		wrote = wrote || f.Status == "wrote"
+		skipped = skipped || (f.Status == "skipped" && f.Reason == `hook "echo keep" not written by setup`)
+	}
+	if !wrote || !skipped {
+		t.Errorf("settings outcomes = %+v, want wrote and skipped naming the foreign command", res.Files)
 	}
 }
 
@@ -1433,7 +1450,8 @@ func TestSetupUninstallSecondRunChangesNothingAndSaysSo(t *testing.T) {
 }
 
 // Defends uninstall dry-run against partial cleanup: every planned deletion is
-// reported, but all settings, managed files and directories stay in place.
+// reported, changed=true covers both would_write and would_remove, and all
+// settings, managed files and directories stay in place.
 func TestSetupUninstallDryRunRemovesNothing(t *testing.T) {
 	project, _ := setupEnv(t)
 	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode"); err != nil {
@@ -1462,6 +1480,58 @@ func TestSetupUninstallDryRunRemovesNothing(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry-run does not report %q:\n%s", want, out)
 		}
+	}
+
+	dryRunJSON := func(targets string) SetupResult {
+		t.Helper()
+		out, err := runSetupCmd(t, "--path", project, "--target", targets, "--uninstall", "--dry-run", "--json")
+		if err != nil {
+			t.Fatalf("setup --uninstall --dry-run --json: %v", err)
+		}
+		var res SetupResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("dry-run JSON output is invalid: %v\n%s", err, out)
+		}
+		return res
+	}
+
+	res := dryRunJSON("claude,codex,opencode")
+	if !res.Changed {
+		t.Errorf("dry-run has removals but changed=false: %+v", res.Files)
+	}
+	wouldRemove := false
+	for _, f := range res.Files {
+		wouldRemove = wouldRemove || (f.Path == filepath.Join(".claude", "skills", "llm-data", "SKILL.md") && f.Status == "would_remove")
+	}
+	if !wouldRemove {
+		t.Errorf("dry-run outcomes = %+v, want skill would_remove", res.Files)
+	}
+
+	writeSettings(t, project, `{
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [{"hooks": [
+      {"type": "command", "command": "`+setupHookCommand+`"},
+      {"type": "command", "command": "echo keep"}
+    ]}]
+  }
+}
+`)
+	writeProjectFile(t, skillPath(project), "foreign skill\n")
+	before = snapshot(t, project)
+	res = dryRunJSON("claude")
+	if !res.Changed {
+		t.Errorf("dry-run has a settings write but changed=false: %+v", res.Files)
+	}
+	wouldWrite := false
+	for _, f := range res.Files {
+		wouldWrite = wouldWrite || (f.Path == filepath.Join(".claude", "settings.json") && f.Status == "would_write")
+	}
+	if !wouldWrite {
+		t.Errorf("dry-run outcomes = %+v, want settings would_write", res.Files)
+	}
+	if after := snapshot(t, project); !reflect.DeepEqual(after, before) {
+		t.Errorf("dry-run with a planned write changed files:\nbefore: %v\nafter:  %v", before, after)
 	}
 }
 
