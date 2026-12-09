@@ -176,7 +176,7 @@ func TestMathEveryExprNodeKindHasAVerdict(t *testing.T) {
 
 	for _, row := range mathNodeKinds {
 		name := reflect.TypeOf(row.node).Elem().Name()
-		construct, allowed := mathConstruct(row.node)
+		construct, allowed := mathConstruct(row.node, nil)
 		if allowed != row.allowed {
 			t.Errorf("%s %+v: allowed=%v, want %v", name, row.node, allowed, row.allowed)
 		}
@@ -243,7 +243,7 @@ type mathUnknownNode struct{ ast.Node }
 // through to expr.Run, whether it is the root or nested inside arithmetic.
 func TestMathRefusesAnUnknownNodeKind(t *testing.T) {
 	unknown := &mathUnknownNode{}
-	construct, allowed := mathConstruct(unknown)
+	construct, allowed := mathConstruct(unknown, nil)
 	if allowed {
 		t.Fatalf("mathConstruct allowed an unknown node kind")
 	}
@@ -255,7 +255,7 @@ func TestMathRefusesAnUnknownNodeKind(t *testing.T) {
 		&ast.BinaryNode{Operator: "+", Left: &ast.IntegerNode{Value: 1}, Right: unknown},
 		&ast.CallNode{Callee: &ast.IdentifierNode{Value: "abs"}, Arguments: []ast.Node{unknown}},
 	} {
-		if got := unsupportedMathConstruct(node); !strings.Contains(got, "mathUnknownNode") {
+		if got := unsupportedMathConstruct(node, nil); !strings.Contains(got, "mathUnknownNode") {
 			t.Errorf("unsupportedMathConstruct(%T) = %q, want the unknown kind refused", node, got)
 		}
 	}

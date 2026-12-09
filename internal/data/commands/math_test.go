@@ -705,8 +705,8 @@ func TestMathIntegerLiteralsBeyondInt64AreExact(t *testing.T) {
 	}{
 		{expression: "9223372036854775807 + 0", result: "9223372036854775807"},
 		{expression: "9223372036854775808 + 0", result: "9223372036854775808"},
-		{expression: "-9223372036854775808", result: "-9223372036854775808"},
-		{expression: "-9223372036854775809 + 1", result: "-9223372036854775808"},
+		{expression: "(-9223372036854775808)", result: "-9223372036854775808"},
+		{expression: "(-9223372036854775809) + 1", result: "-9223372036854775808"},
 		{expression: "9223372036854775808 - 9223372036854775807", result: "1"},
 		{expression: "123456789012345678901234567890 * 10", result: "1234567890123456789012345678900"},
 		{expression: "18446744073709551616 / 2", result: "9223372036854775808"},
@@ -770,5 +770,17 @@ func TestMathFloatPathUsesExactIntegerSubexpressions(t *testing.T) {
 				t.Errorf("exit %d stdout=%q stderr=%q, want %q", code, stdout, stderr, tc.result+"\n")
 			}
 		})
+	}
+}
+
+// TestMathBigLiteralSyntaxErrorShowsTheCallersText defends the error a
+// caller reads when an expression holding a literal outside int64 does not
+// parse: the snippet and its caret must be the caller's own text, not the
+// internal name the literal was parsed under.
+func TestMathBigLiteralSyntaxErrorShowsTheCallersText(t *testing.T) {
+	code, stdout, _ := runCLI(t, "math", "9223372036854775808 +", "--plain")
+	want := "\n | 9223372036854775808 +\n | ....................^"
+	if code != 1 || !strings.Contains(stdout, want) || strings.Contains(stdout, "mathBigLiteral") {
+		t.Errorf("exit %d stdout=%q, want the snippet %q", code, stdout, want)
 	}
 }
