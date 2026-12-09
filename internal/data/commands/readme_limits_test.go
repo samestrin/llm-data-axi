@@ -357,12 +357,15 @@ func readmeGitignoreBullet(t *testing.T) string {
 // name exactly the commands that follow the rule, say the repository's
 // .gitignore files are read from the root down, and say .git/info/exclude and
 // the global excludes file are not, so removing or rewording the sentence
-// fails here.
+// fails here. "below the searched path" pins the stated gap: no command calls
+// Parser.LoadDir during its walk, so a nested .gitignore under the searched
+// path is not read; the PR that fixes that rewrites the sentence and this list.
 func TestReadmeLimitsStateTheGitignoreRule(t *testing.T) {
 	bullet := readmeGitignoreBullet(t)
 	for _, p := range []string{
 		"`.gitignore` file",
-		"root down",
+		"root down to the searched path",
+		"below the searched path is not read",
 		"`.git/info/exclude`",
 		"global excludes",
 		"`--no-gitignore`",
