@@ -215,15 +215,15 @@ Errors are written to stdout in the selected output format: TOON by default, JSO
 
 These are the committed measurements for `llm-data 2.2.0`, measured on the release candidate before the tag and copied from the [generated performance table](benchmarks/results-performance.md). The raw timings are in [results-performance.json](benchmarks/results-performance.json), and [benchmarks/main.go](benchmarks/main.go) contains the measurement and report generator.
 
-- **Date:** 2026-12-08
+- **Date:** 2026-12-09
 - **Machine:** Intel(R) Xeon(R) W-2295 CPU @ 3.00GHz, 36 threads, 141.2 GiB RAM, Debian GNU/Linux 13 (trixie), kernel 7.0.0-38-generic
 - **Method:** 3 warmup runs, then 20 timed runs per case. Each timing is the wall-clock time of one `llm-data` process, from start to exit; runs are sequential.
 
 | Case | Command | Input | Runs | Min (ms) | Median (ms) | Mean (ms) | Max (ms) |
 |---|---|---|---:|---:|---:|---:|---:|
-| cold start | `llm-data --version` | none | 20 | 1.94 | 2.06 | 2.13 | 2.83 |
-| typical command | `llm-data detect --path .` | this repository | 20 | 2.06 | 2.16 | 2.24 | 2.93 |
-| large input | `llm-data stats --path .` | 3,000 generated files | 20 | 15.51 | 16.41 | 16.44 | 17.32 |
+| cold start | `llm-data --version` | none | 20 | 1.81 | 1.91 | 1.95 | 2.19 |
+| typical command | `llm-data detect --path .` | this repository | 20 | 1.84 | 1.93 | 1.95 | 2.32 |
+| large input | `llm-data stats --path .` | 3,000 generated files | 20 | 23.34 | 23.93 | 24.02 | 25.21 |
 
 Regenerate both result files with `go run ./benchmarks -perf`, or regenerate only the table from the committed raw timings with `go run ./benchmarks -perf -from-json`. These measurements do not compare another tool. The separate [token benchmark](benchmarks/RESULTS.md) compares TOON and JSON output sizes.
 
