@@ -31,6 +31,14 @@ Supported operators:
 Supported functions:
   abs, round, min, max, floor, ceil, sqrt, pow
 
+Exact integers and float64:
+  An expression built only from integers with + - * % ** (exponent >= 0)
+  and / that divides evenly is computed exactly, at any size (an ** result
+  is capped at 32768 bits). Anything else (a decimal, a function call, a
+  negative exponent, or a / with a remainder anywhere in the expression)
+  makes the whole expression float64, and a float64 result or integer
+  operand beyond 2^53 is refused with exit 1 rather than rounded.
+
 Note: For expressions starting with -, use quotes or = prefix:
   llm-data math "(-5 + 10)"
   llm-data math -- -5 + 10
