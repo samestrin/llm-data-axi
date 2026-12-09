@@ -661,3 +661,33 @@ func TestMathHugeExactIntegersStayExactInTOON(t *testing.T) {
 		}
 	}
 }
+
+// mathExactnessHelp is the help text's statement of which results are exact
+// integers and which are float64, compared with whitespace collapsed so a
+// re-wrap does not fail the test but a reworded rule does.
+const mathExactnessHelp = "An expression built only from integers with + - * % ** " +
+	"(exponent >= 0) and / that divides evenly is computed exactly, at any size " +
+	"(an ** result is capped at 32768 bits). Anything else (a decimal, a " +
+	"function call, a negative exponent, or a / with a remainder anywhere in " +
+	"the expression) makes the whole expression float64, and a float64 result " +
+	"or integer operand beyond 2^53 is refused with exit 1 rather than rounded."
+
+// TestMathHelpStatesWhichResultsAreExact defends epic 36 T3: after T2 made
+// integer arithmetic exact through math/big and refused float64 values beyond
+// 2^53, the help still said nothing about which answers are exact, so a caller
+// could not tell a 2**64 it can trust from a 2**64.0 it cannot. The help must
+// carry the rule, and the limits it names must be the ones the code enforces.
+func TestMathHelpStatesWhichResultsAreExact(t *testing.T) {
+	long := strings.Join(strings.Fields(newMathCmd().Long), " ")
+	if !strings.Contains(long, mathExactnessHelp) {
+		t.Errorf("math help does not state the exactness rule %q; help is %q", mathExactnessHelp, long)
+	}
+	for _, limit := range []string{strconv.Itoa(mathMaxExactPowerBits) + " bits", "2^53"} {
+		if !strings.Contains(mathExactnessHelp, limit) {
+			t.Errorf("exactness rule does not name the enforced limit %q", limit)
+		}
+	}
+	if mathMaxExactInteger != 1<<53 {
+		t.Errorf("mathMaxExactInteger = %d, but the help names 2^53", mathMaxExactInteger)
+	}
+}
