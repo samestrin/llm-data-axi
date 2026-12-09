@@ -128,6 +128,16 @@ func (p *Parser) LoadDir(dir string) error {
 	return nil
 }
 
+// EnterDir adds the ignore rules in dir as a walk enters it. A directory the
+// rules already ignore adds none: git never enters it, so its .gitignore is
+// not read and cannot fail the walk.
+func (p *Parser) EnterDir(dir string) error {
+	if p.IsIgnored(dir) {
+		return nil
+	}
+	return p.LoadDir(dir)
+}
+
 // IsIgnored checks if the given path should be ignored.
 func (p *Parser) IsIgnored(path string) bool {
 	absPath, err := filepath.Abs(path)

@@ -357,15 +357,16 @@ func readmeGitignoreBullet(t *testing.T) string {
 // name exactly the commands that follow the rule, say the repository's
 // .gitignore files are read from the root down, and say .git/info/exclude and
 // the global excludes file are not, so removing or rewording the sentence
-// fails here. "below the searched path" pins the stated gap: no command calls
-// Parser.LoadDir during its walk, so a nested .gitignore under the searched
-// path is not read; the PR that fixes that rewrites the sentence and this list.
+// fails here. Epic 35 F1 closed the gap the bullet used to state: each walk
+// now reads the .gitignore of every directory it enters, and not of one the
+// rules ignore, so the bullet must say both.
 func TestReadmeLimitsStateTheGitignoreRule(t *testing.T) {
 	bullet := readmeGitignoreBullet(t)
 	for _, p := range []string{
 		"`.gitignore` file",
 		"root down to the searched path",
-		"below the searched path is not read",
+		"each one below it as they enter its directory",
+		"A directory the rules ignore is not entered",
 		"`.git/info/exclude`",
 		"global excludes",
 		"`--no-gitignore`",

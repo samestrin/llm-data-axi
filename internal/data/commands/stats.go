@@ -116,7 +116,7 @@ func runStats(cmd *cobra.Command, args []string) error {
 	extCounts := make(map[string]int)
 	extSizes := make(map[string]int64)
 
-	filepath.Walk(path, func(filePath string, fileInfo os.FileInfo, err error) error {
+	err = filepath.Walk(path, func(filePath string, fileInfo os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -138,6 +138,13 @@ func runStats(cmd *cobra.Command, args []string) error {
 		}
 
 		if fileInfo.IsDir() {
+			// A nested .gitignore that cannot be read fails the run, as one
+			// at the root does.
+			if ignorer != nil {
+				if err := ignorer.EnterDir(filePath); err != nil {
+					return err
+				}
+			}
 			if filePath != path {
 				totalDirs++
 			}
@@ -156,6 +163,9 @@ func runStats(cmd *cobra.Command, args []string) error {
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
 
 	// Build extension list sorted by count
 	type extInfo struct {

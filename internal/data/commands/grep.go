@@ -169,7 +169,7 @@ func runGrep(cmd *cobra.Command, args []string) error {
 				}
 			}
 
-			filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
+			err := filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
 				if err != nil {
 					// An ignored entry was never part of the search, so it
 					// cannot fail the run. A directory is probed through a
@@ -185,6 +185,11 @@ func runGrep(cmd *cobra.Command, args []string) error {
 					return filepath.SkipDir
 				}
 				if info.IsDir() {
+					// A nested .gitignore that cannot be read fails the run,
+					// as one at the root does.
+					if ignorer != nil {
+						return ignorer.EnterDir(path)
+					}
 					return nil
 				}
 				if !grepNoGitignore && strings.HasPrefix(info.Name(), ".") {
@@ -208,6 +213,9 @@ func runGrep(cmd *cobra.Command, args []string) error {
 				files = append(files, grepFile{path: path, shown: shownAt.show(path)})
 				return nil
 			})
+			if err != nil {
+				return err
+			}
 		} else if !info.Mode().IsRegular() {
 			// Named outright, a special file is a path that cannot be read.
 			unreadable = append(unreadable, pathFailure{Path: shownAt.shown, Reason: notRegularReason})
