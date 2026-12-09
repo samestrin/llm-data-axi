@@ -588,3 +588,34 @@ func TestTreeTruncatedCarriesMaxEntriesHint(t *testing.T) {
 		t.Errorf("--plain = %q, want the truncation line and no help key", plain)
 	}
 }
+
+// Defends tree against an unreadable .gitignore: the parser error was
+// discarded, so tree listed every file the rules should have hidden and
+// exited 0. Root reads a mode-000 file, so there the case cannot be built.
+func TestTreeUnreadableGitignoreIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(locked, []byte("a.txt\n"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(locked); err == nil {
+		t.Skip("running as a user that reads mode-000 files")
+	}
+
+	code, stdout, _ := runCLI(t, "tree", "--path", dir)
+	if code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if !strings.HasPrefix(stdout, "error: true\n") || !strings.Contains(stdout, locked) {
+		t.Errorf("want a TOON error naming %s on stdout, got %q", locked, stdout)
+	}
+	if !strings.Contains(stdout, "permission denied") {
+		t.Errorf("error must say why the file could not be read, got %q", stdout)
+	}
+	if strings.Contains(stdout, "a.txt") {
+		t.Errorf("a failed run must not print a listing: %s", stdout)
+	}
+}

@@ -1018,3 +1018,56 @@ func TestGrepPlainModeCapsBinarySkippedLines(t *testing.T) {
 		t.Errorf("--json must name all 8 skipped files, got %d (%v)", len(res.BinarySkipped), err)
 	}
 }
+
+// unreadableGitignoreDir returns a directory whose .gitignore exists but
+// cannot be read, beside a.txt holding "needle", and the .gitignore's path.
+func unreadableGitignoreDir(t *testing.T) (dir, gitignorePath string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitignorePath = filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(gitignorePath, []byte("*.log\n"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitignorePath, 0644) })
+	if _, err := os.ReadFile(gitignorePath); err == nil {
+		t.Skip("running as a user that reads mode-000 files")
+	}
+	return dir, gitignorePath
+}
+
+// assertGitignoreError checks a run failed with exit 1 and a JSON error naming
+// the unreadable .gitignore, and reported nothing as a result.
+func assertGitignoreError(t *testing.T, code int, stdout, gitignorePath string) {
+	t.Helper()
+	if code != 1 {
+		t.Errorf("exit %d, want 1: %s", code, stdout)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if got["error"] != true {
+		t.Errorf("want error: true, got %s", stdout)
+	}
+	msg, _ := got["message"].(string)
+	if !strings.Contains(msg, gitignorePath) {
+		t.Errorf("message must name %s, got %s", gitignorePath, stdout)
+	}
+	if strings.Contains(stdout, "a.txt") {
+		t.Errorf("a failed run must not report files as a result: %s", stdout)
+	}
+}
+
+// Defends grep against discarding NewParser's error: an unreadable .gitignore
+// became an empty matcher, so nothing was ignored and the search exited 0.
+func TestGrepUnreadableGitignoreIsAnError(t *testing.T) {
+	dir, gitignorePath := unreadableGitignoreDir(t)
+	code, stdout, _ := runCLI(t, "grep", "needle", dir, "--json")
+	assertGitignoreError(t, code, stdout, gitignorePath)
+}

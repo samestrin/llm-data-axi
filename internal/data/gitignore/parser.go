@@ -1,81 +1,198 @@
 package gitignore
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	ignore "github.com/sabhiram/go-gitignore"
 )
 
-// Parser handles .gitignore pattern matching
-type Parser struct {
-	rootPath string
-	ignorer  *ignore.GitIgnore
+type ignoreLayer struct {
+	dir     string
+	ignorer *ignore.GitIgnore
+	// fileIgnorer omits directory-only patterns, which never match a file.
+	fileIgnorer *ignore.GitIgnore
+	negated     map[int]bool
 }
 
-// NewParser creates a new gitignore parser for the given root path
+// Parser handles .gitignore pattern matching.
+type Parser struct {
+	rootPath   string
+	layers     []ignoreLayer
+	loadedDirs map[string]bool
+}
+
+// NewParser creates a parser with repository rules from the root through rootPath.
 func NewParser(rootPath string) (*Parser, error) {
 	absPath, err := filepath.Abs(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	// Load .gitignore from the root path
-	gitignorePath := filepath.Join(absPath, ".gitignore")
-	ignorer, err := ignore.CompileIgnoreFile(gitignorePath)
+	repositoryRoot, err := findRepositoryRoot(absPath)
 	if err != nil {
-		// If no .gitignore exists, create an empty matcher
-		ignorer = ignore.CompileIgnoreLines()
+		return nil, err
 	}
 
-	return &Parser{
-		rootPath: absPath,
-		ignorer:  ignorer,
-	}, nil
+	parser := &Parser{
+		rootPath:   repositoryRoot,
+		loadedDirs: make(map[string]bool),
+	}
+
+	directories := []string{repositoryRoot}
+	if repositoryRoot != absPath {
+		relPath, err := filepath.Rel(repositoryRoot, absPath)
+		if err != nil {
+			return nil, err
+		}
+		current := repositoryRoot
+		for _, part := range strings.Split(relPath, string(filepath.Separator)) {
+			current = filepath.Join(current, part)
+			directories = append(directories, current)
+		}
+	}
+
+	for _, dir := range directories {
+		if err := parser.LoadDir(dir); err != nil {
+			return nil, err
+		}
+	}
+
+	return parser, nil
 }
 
-// IsIgnored checks if the given path should be ignored
-func (p *Parser) IsIgnored(path string) bool {
-	if p.ignorer == nil {
-		return false
+func findRepositoryRoot(searchedPath string) (string, error) {
+	for current := searchedPath; ; current = filepath.Dir(current) {
+		gitPath := filepath.Join(current, ".git")
+		if _, err := os.Lstat(gitPath); err == nil {
+			return current, nil
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect %s: %w", gitPath, err)
+		}
+
+		parent := filepath.Dir(current)
+		if parent == current {
+			return searchedPath, nil
+		}
+	}
+}
+
+// LoadDir adds the ignore rules in dir, with deeper rules taking precedence.
+func (p *Parser) LoadDir(dir string) error {
+	absPath, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if p.loadedDirs[absPath] {
+		return nil
 	}
 
-	// Get absolute path
+	gitignorePath := filepath.Join(absPath, ".gitignore")
+	if _, err := os.Lstat(gitignorePath); err != nil {
+		if os.IsNotExist(err) {
+			p.loadedDirs[absPath] = true
+			return nil
+		}
+		return fmt.Errorf("inspect %s: %w", gitignorePath, err)
+	}
+
+	contents, err := os.ReadFile(gitignorePath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", gitignorePath, err)
+	}
+
+	lines := strings.Split(string(contents), "\n")
+	fileLines := make([]string, len(lines))
+	negated := make(map[int]bool)
+	for i, line := range lines {
+		trimmed := strings.Trim(line, " ")
+		if strings.HasPrefix(trimmed, "!") {
+			lines[i] = strings.TrimPrefix(trimmed, "!")
+			negated[i+1] = true
+		}
+		// Blank rather than drop, so line numbers stay aligned with negated.
+		if !strings.HasSuffix(strings.TrimSpace(lines[i]), "/") {
+			fileLines[i] = lines[i]
+		}
+	}
+
+	p.layers = append(p.layers, ignoreLayer{
+		dir:         absPath,
+		ignorer:     ignore.CompileIgnoreLines(lines...),
+		fileIgnorer: ignore.CompileIgnoreLines(fileLines...),
+		negated:     negated,
+	})
+	p.loadedDirs[absPath] = true
+	return nil
+}
+
+// IsIgnored checks if the given path should be ignored.
+func (p *Parser) IsIgnored(path string) bool {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return false
 	}
 
-	// Check if path is within root
-	if !strings.HasPrefix(absPath, p.rootPath) {
-		return false
+	// Anything inside an ignored directory is ignored, whatever later
+	// patterns say about the path itself: git never descends there.
+	if relPath, err := filepath.Rel(p.rootPath, absPath); err == nil && !isOutside(relPath) {
+		dir := p.rootPath
+		parts := strings.Split(relPath, string(filepath.Separator))
+		for _, part := range parts[:len(parts)-1] {
+			dir = filepath.Join(dir, part)
+			if p.isIgnoredAs(dir, true) {
+				return true
+			}
+		}
 	}
 
-	// Get relative path from root
-	relPath, err := filepath.Rel(p.rootPath, absPath)
-	if err != nil {
-		return false
+	// A path that cannot be inspected keeps directory patterns in play, as before.
+	isDir := true
+	if info, err := os.Lstat(absPath); err == nil {
+		isDir = info.IsDir()
 	}
-
-	// Handle paths that resolve to current directory or parent
-	if relPath == "." || strings.HasPrefix(relPath, "..") {
-		return false
-	}
-
-	// Check if the path matches
-	if p.ignorer.MatchesPath(relPath) {
-		return true
-	}
-
-	// Also try with trailing slash for directory patterns
-	if p.ignorer.MatchesPath(relPath + "/") {
-		return true
-	}
-
-	return false
+	return p.isIgnoredAs(absPath, isDir)
 }
 
-// RootPath returns the root path of the parser
+func (p *Parser) isIgnoredAs(absPath string, isDir bool) bool {
+	ignored := false
+	for _, layer := range p.layers {
+		relPath, err := filepath.Rel(layer.dir, absPath)
+		if err != nil || relPath == "." || isOutside(relPath) {
+			continue
+		}
+		if matched, layerIgnored := layer.matches(relPath, isDir); matched {
+			ignored = layerIgnored
+		}
+	}
+	return ignored
+}
+
+func isOutside(relPath string) bool {
+	return relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator))
+}
+
+func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
+	ignorer, candidates := l.fileIgnorer, []string{relPath}
+	if isDir {
+		ignorer, candidates = l.ignorer, []string{relPath, relPath + "/"}
+	}
+
+	lineNumber := 0
+	ignored := false
+	for _, candidate := range candidates {
+		_, pattern := ignorer.MatchesPathHow(candidate)
+		if pattern != nil && pattern.LineNo >= lineNumber {
+			lineNumber = pattern.LineNo
+			ignored = !l.negated[lineNumber]
+		}
+	}
+	return lineNumber > 0, ignored
+}
+
+// RootPath returns the repository root path of the parser.
 func (p *Parser) RootPath() string {
 	return p.rootPath
 }
