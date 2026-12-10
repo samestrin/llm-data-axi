@@ -75,3 +75,32 @@ func TestNewToolsReturnTheCLIsTOONOverStdio(t *testing.T) {
 		})
 	}
 }
+
+// Defends the v2.2.0 gate finding markdown-codeblocks-crlf-input over MCP:
+// the llm_data_markdown_codeblocks tool reads the file through the same
+// scan, and a CRLF file with a go block answered total: 0 as a success. The
+// tool must find the block, and its code must carry no "\r".
+func TestMarkdownCodeblocksToolReadsCRLFFiles(t *testing.T) {
+	builtBinaries(t)
+	md := filepath.Join(resolvedTempDir(t), "crlf.md")
+	if err := os.WriteFile(md, []byte("# Doc\r\n\r\n```go\r\nfmt.Println(1)\r\nreturn\r\n```\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, isError := callText(t, "llm_data_markdown_codeblocks", map[string]interface{}{"file": md, "format": "json"})
+	if isError {
+		t.Fatalf("llm_data_markdown_codeblocks returned an error: %q", got)
+	}
+	var r struct {
+		Blocks []struct {
+			Language string `json:"language"`
+			Code     string `json:"code"`
+		} `json:"blocks"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(got), &r); err != nil {
+		t.Fatalf("reply is not a codeblocks document: %v: %q", err, got)
+	}
+	if r.Total != 1 || len(r.Blocks) != 1 || r.Blocks[0].Language != "go" || r.Blocks[0].Code != "fmt.Println(1)\nreturn" {
+		t.Fatalf("CRLF file over MCP = %+v, want one go block with code %q", r, "fmt.Println(1)\nreturn")
+	}
+}

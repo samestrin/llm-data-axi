@@ -691,3 +691,96 @@ func TestMathHelpStatesWhichResultsAreExact(t *testing.T) {
 		t.Errorf("mathMaxExactInteger = %d, but the help names 2^53", mathMaxExactInteger)
 	}
 }
+
+// TestMathIntegerLiteralsBeyondInt64AreExact defends the v2.2.0 gate finding
+// math-large-integer-literals-rejected: the help promises exact integers "at
+// any size", but expr's parser reads a literal with strconv.ParseInt, so
+// 9223372036854775808 + 0 (2^63, one past int64) exited 1 before the big.Int
+// evaluator ran. A literal at, just past and far past each int64 boundary is
+// computed exactly, in decimal, hex, octal and binary, with _ separators.
+func TestMathIntegerLiteralsBeyondInt64AreExact(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		result     string
+	}{
+		{expression: "9223372036854775807 + 0", result: "9223372036854775807"},
+		{expression: "9223372036854775808 + 0", result: "9223372036854775808"},
+		{expression: "(-9223372036854775808)", result: "-9223372036854775808"},
+		{expression: "(-9223372036854775809) + 1", result: "-9223372036854775808"},
+		{expression: "9223372036854775808 - 9223372036854775807", result: "1"},
+		{expression: "123456789012345678901234567890 * 10", result: "1234567890123456789012345678900"},
+		{expression: "18446744073709551616 / 2", result: "9223372036854775808"},
+		{expression: "0x10000000000000000 - 1", result: "18446744073709551615"},
+		{expression: "0o1000000000000000000000 + 0", result: "9223372036854775808"},
+		{expression: "0b1" + strings.Repeat("0", 64) + " + 0", result: "18446744073709551616"},
+		{expression: "9_223_372_036_854_775_808 + 0", result: "9223372036854775808"},
+		{expression: "(9223372036854775808)**2", result: "85070591730234615865843651857942052864"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain", "--min")
+			if code != 0 || stdout != tc.result+"\n" || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want %q", code, stdout, stderr, tc.result+"\n")
+			}
+		})
+	}
+
+	// The expression printed back is the one the caller wrote, not a rewrite.
+	code, stdout, _ := runCLI(t, "math", "9223372036854775808 + 1", "--json")
+	if want := "{\"expression\":\"9223372036854775808 + 1\",\"result\":9223372036854775809}\n"; code != 0 || stdout != want {
+		t.Errorf("--json: exit %d stdout=%q, want %q", code, stdout, want)
+	}
+}
+
+// TestMathIntegerLiteralsBeyondInt64KeepTheFloatRefusal is the other half of
+// the boundary: a big literal in a float64 expression is still refused with
+// the 2^53 error, never rounded, and a name that looks like the internal
+// placeholder for a big literal is still refused as a name.
+func TestMathIntegerLiteralsBeyondInt64KeepTheFloatRefusal(t *testing.T) {
+	code, stdout, _ := runCLI(t, "math", "9223372036854775808 + 0.5", "--plain")
+	if code != 1 || !strings.Contains(stdout, "9223372036854775808") || !strings.Contains(stdout, "2^53") || strings.Contains(stdout, "RESULT:") {
+		t.Errorf("9223372036854775808 + 0.5: exit %d stdout=%q, want the 2^53 refusal", code, stdout)
+	}
+	for _, expression := range []string{"mathBigLiteral0 + 9223372036854775808", "9223372036854775808 + mathBigLiteral0_"} {
+		code, stdout, _ := runCLI(t, "math", expression, "--plain")
+		if code != 1 || !strings.Contains(stdout, "the name") || strings.Contains(stdout, "RESULT:") {
+			t.Errorf("%s: exit %d stdout=%q, want the name refused", expression, code, stdout)
+		}
+	}
+}
+
+// TestMathFloatPathUsesExactIntegerSubexpressions defends a silent wrong
+// answer found reviewing the v2.2.0 gate: checkFloatOperands passed an
+// exact sub-expression whose value is within 2^53, but expr then recomputed
+// it in float64, where 2**60 is a float and 2**60 - (2**60 - 1) is 0, so
+// 2**60 - (2**60 - 1) + 0.5 printed 0.5 with exit 0. The float path must
+// use the exact value of each integer sub-expression it allowed.
+func TestMathFloatPathUsesExactIntegerSubexpressions(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		result     string
+	}{
+		{expression: "2**60 - (2**60 - 1) + 0.5", result: "1.5"},
+		{expression: "abs(2**60 - 2**60 - 3)", result: "3"},
+		{expression: "(9223372036854775808 - 9223372036854775807) / 2", result: "0.5"},
+		{expression: "1 + 1.5", result: "2.5"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain", "--min")
+			if code != 0 || stdout != tc.result+"\n" || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want %q", code, stdout, stderr, tc.result+"\n")
+			}
+		})
+	}
+}
+
+// TestMathBigLiteralSyntaxErrorShowsTheCallersText defends the error a
+// caller reads when an expression holding a literal outside int64 does not
+// parse: the snippet and its caret must be the caller's own text, not the
+// internal name the literal was parsed under.
+func TestMathBigLiteralSyntaxErrorShowsTheCallersText(t *testing.T) {
+	code, stdout, _ := runCLI(t, "math", "9223372036854775808 +", "--plain")
+	want := "\n | 9223372036854775808 +\n | ....................^"
+	if code != 1 || !strings.Contains(stdout, want) || strings.Contains(stdout, "mathBigLiteral") {
+		t.Errorf("exit %d stdout=%q, want the snippet %q", code, stdout, want)
+	}
+}
