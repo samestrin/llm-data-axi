@@ -72,12 +72,17 @@ Both plans and sprints support active/pending/completed subdirectories:
 Use --paths to search multiple directories and find the global highest:
   llm-data highest --paths .planning/plans/active,.planning/plans/completed
 
+Follows the repository's .gitignore files, as grep does: an entry a
+.gitignore ignores, or a dotfile, is never the highest. A .gitignore that
+cannot be read is exit 1 naming it. --no-gitignore turns the rule off.
+
 Examples:
   llm-data highest --path .planning/plans/active
   llm-data highest --paths .planning/plans/active,.planning/plans/completed --type dir
   llm-data highest --path .planning/sprints/active --type dir
   llm-data highest --path .planning/plans/active/115.0-feature/user-stories
-  llm-data highest --path .planning/plans/active/115.0-feature/acceptance-criteria --prefix "01-"`,
+  llm-data highest --path .planning/plans/active/115.0-feature/acceptance-criteria --prefix "01-"
+  llm-data highest --path .planning/plans/active --no-gitignore`,
 		Args: noPositionalArgs("Pass the directory to search as --path <dir>, or several as --paths <dir>,<dir>"),
 		RunE: runHighest,
 	}

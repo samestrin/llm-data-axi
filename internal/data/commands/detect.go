@@ -55,10 +55,16 @@ Output fields (TOON and --json):
   has_tests: true | false
   pytest_available: true | false
 
+Follows the repository's .gitignore files, as grep does: a marker file or
+test directory a .gitignore ignores is not detected, in --path and in each
+--dirs entry. A dotfile marker is still detected. A .gitignore that cannot be
+read is exit 1 naming it. --no-gitignore turns the rule off.
+
 Examples:
   llm-data detect
   llm-data detect --path ../service
-  llm-data detect --dirs backend,frontend`,
+  llm-data detect --dirs backend,frontend
+  llm-data detect --no-gitignore`,
 		Args: cobra.NoArgs,
 		RunE: runDetect,
 	}
