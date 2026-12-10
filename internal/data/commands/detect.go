@@ -303,3 +303,7 @@ func containsSubstring(s, substr string) bool {
 	}
 	return false
 }
+
+func markerExists(rule *walkRule, path string) bool {
+	return fileExists(path)
+}
