@@ -1021,6 +1021,8 @@ func TestGrepPlainModeCapsBinarySkippedLines(t *testing.T) {
 
 // unreadableGitignoreDir returns a directory whose .gitignore exists but
 // cannot be read, beside a.txt holding "needle", and the .gitignore's path.
+// The .gitignore is a directory rather than a mode-000 file, which root reads:
+// Lstat finds it and reading it fails for every user.
 func unreadableGitignoreDir(t *testing.T) (dir, gitignorePath string) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -1030,15 +1032,7 @@ func unreadableGitignoreDir(t *testing.T) (dir, gitignorePath string) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	gitignorePath = filepath.Join(dir, ".gitignore")
-	if err := os.WriteFile(gitignorePath, []byte("*.log\n"), 0000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(gitignorePath, 0644) })
-	if _, err := os.ReadFile(gitignorePath); err == nil {
-		t.Skip("running as a user that reads mode-000 files")
-	}
-	return dir, gitignorePath
+	return dir, writeUnreadableGitignore(t, dir)
 }
 
 // assertGitignoreError checks a run failed with exit 1 and a JSON error naming

@@ -162,8 +162,7 @@ func TestDiscoverTestsMarkerFilesFollowGitignore(t *testing.T) {
 }
 
 // Defends an unreadable .gitignore: read as empty, it would count every file
-// it was there to leave out, and exit 0. Root reads a mode-000 file, so there
-// the case cannot be built.
+// it was there to leave out, and exit 0.
 func TestDiscoverTestsUnreadableGitignoreIsAnError(t *testing.T) {
 	for _, tc := range []struct{ name, at string }{
 		{"root", ".gitignore"},
@@ -173,13 +172,7 @@ func TestDiscoverTestsUnreadableGitignoreIsAnError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := gitignoreProject(t, "", "tests/app.test.js", "e2e/login.spec.ts", "src/app.test.ts")
-			locked := filepath.Join(dir, tc.at)
-			if err := os.WriteFile(locked, []byte("*.test.js\n"), 0o000); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.ReadFile(locked); err == nil {
-				t.Skip("running as a user that reads mode-000 files")
-			}
+			locked := writeUnreadableGitignore(t, filepath.Join(dir, filepath.Dir(tc.at)))
 
 			code, stdout, _ := runCLI(t, "discover-tests", "--path", dir)
 			if code != 1 {
