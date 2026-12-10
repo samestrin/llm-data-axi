@@ -1224,3 +1224,48 @@ func TestBuildHighestArgsPassesNoGitignore(t *testing.T) {
 	}
 	t.Fatal("no highest tool registered")
 }
+
+// Defends epic 38 fix F1: discover-tests and detect apply the .gitignore rule
+// and honour --no-gitignore on the CLI, but their MCP tools neither advertised
+// no_gitignore nor forwarded it, so a client sending no_gitignore: true was
+// silently ignored and could not see an ignored test directory or marker.
+func TestBuildDiscoverTestsAndDetectArgsPassNoGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		build func(map[string]interface{}) []string
+		args  map[string]interface{}
+		want  []string
+	}{
+		{buildDiscoverTestsArgs, map[string]interface{}{"path": "p"}, []string{"discover-tests", "--path", "p", "--json"}},
+		{buildDiscoverTestsArgs, map[string]interface{}{"path": "p", "no_gitignore": true}, []string{"discover-tests", "--path", "p", "--no-gitignore", "--json"}},
+		{buildDiscoverTestsArgs, map[string]interface{}{"path": "p", "no_gitignore": false}, []string{"discover-tests", "--path", "p", "--json"}},
+		{buildDetectArgs, map[string]interface{}{"path": "p"}, []string{"detect", "--path", "p", "--json"}},
+		{buildDetectArgs, map[string]interface{}{"path": "p", "no_gitignore": true}, []string{"detect", "--path", "p", "--no-gitignore", "--json"}},
+		{buildDetectArgs, map[string]interface{}{"path": "p", "no_gitignore": false}, []string{"detect", "--path", "p", "--json"}},
+	} {
+		if got := tc.build(tc.args); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("build(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+
+	found := map[string]bool{}
+	for _, tool := range GetToolDefinitions() {
+		if tool.Name != ToolPrefix+"discover_tests" && tool.Name != ToolPrefix+"detect" {
+			continue
+		}
+		found[tool.Name] = true
+		var schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.Properties["no_gitignore"].Type != "boolean" {
+			t.Errorf("%s schema must advertise no_gitignore as a boolean: %s", tool.Name, tool.InputSchema)
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("want discover_tests and detect tools registered, found %v", found)
+	}
+}
