@@ -1325,6 +1325,93 @@ func TestSetupUninstallForeignHookOnlyChangesNothing(t *testing.T) {
 	}
 }
 
+// Defends foreign-hook-only settings without a preceding setup run: uninstall
+// leaves every byte alone and reports an unchanged file alongside the skipped
+// foreign hook, with changed=false in TOON, JSON and plain output.
+func TestSetupUninstallForeignHookOnlyChangesNothing(t *testing.T) {
+	const foreignHook = "echo foreign"
+	before := `{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "` + foreignHook + `"}]}]
+  }
+}
+`
+	settingsRel := filepath.Join(".claude", "settings.json")
+	for _, tc := range []struct {
+		name  string
+		flags []string
+	}{
+		{name: "TOON"},
+		{name: "JSON", flags: []string{"--json"}},
+		{name: "plain", flags: []string{"--plain"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := setupEnv(t)
+			writeSettings(t, project, before)
+			args := []string{"setup", "--path", project, "--target", "claude", "--uninstall"}
+			code, out, stderr := runCLI(t, append(args, tc.flags...)...)
+			if code != 0 {
+				t.Fatalf("uninstall exit %d, stderr %q:\n%s", code, stderr, out)
+			}
+			if got := readFile(t, settingsPath(project)); !bytes.Equal(got, []byte(before)) {
+				t.Errorf("foreign-only settings changed:\ngot:\n%s\nwant:\n%s", got, before)
+			}
+
+			if tc.name == "plain" {
+				for _, want := range []string{
+					"unchanged " + settingsRel + "\n",
+					`skipped ` + settingsRel + `: hook "` + foreignHook + `" not written by setup` + "\n",
+					"nothing to do: llm-data is not set up in " + project + "\n",
+				} {
+					if !strings.Contains(out, want) {
+						t.Errorf("plain output does not report %q:\n%s", want, out)
+					}
+				}
+				return
+			}
+
+			var res SetupResult
+			if tc.name == "JSON" {
+				if err := json.Unmarshal([]byte(out), &res); err != nil {
+					t.Fatalf("JSON output is invalid: %v\n%s", err, out)
+				}
+			} else {
+				decoded, err := toon.DecodeString(out)
+				if err != nil {
+					t.Fatalf("TOON output is invalid: %v\n%s", err, out)
+				}
+				raw, err := json.Marshal(decoded)
+				if err != nil {
+					t.Fatalf("TOON output cannot be projected through JSON: %v\n%s", err, out)
+				}
+				if err := json.Unmarshal(raw, &res); err != nil {
+					t.Fatalf("TOON output does not match SetupResult: %v\n%s", err, out)
+				}
+			}
+			if res.Changed {
+				t.Errorf("foreign-only settings changed=true: %+v", res.Files)
+			}
+			var entries []SetupFile
+			for _, f := range res.Files {
+				if f.Path == settingsRel {
+					entries = append(entries, f)
+				}
+			}
+			if len(entries) != 2 {
+				t.Fatalf("settings entries = %+v, want unchanged and skipped", entries)
+			}
+			unchanged, skipped := false, false
+			for _, f := range entries {
+				unchanged = unchanged || (f.Status == "unchanged" && f.Reason == "")
+				skipped = skipped || (f.Status == "skipped" && f.Reason == `hook "`+foreignHook+`" not written by setup`)
+			}
+			if !unchanged || !skipped {
+				t.Errorf("settings entries = %+v, want unchanged without a reason and skipped naming %q", entries, foreignHook)
+			}
+		})
+	}
+}
+
 // Defends deletion of a settings file only after removing setup's hook leaves
 // an empty object, whether that object is {} or {"hooks":{}}. The directories
 // setup created are then removed bottom-up rather than left as empty chrome.
