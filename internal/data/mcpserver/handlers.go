@@ -646,20 +646,20 @@ func buildRepoRootArgs(args map[string]interface{}) []string {
 
 func buildHighestArgs(args map[string]interface{}) []string {
 	cmdArgs := []string{"highest"}
-	if path, ok := args["path"].(string); ok {
-		cmdArgs = append(cmdArgs, "--path", path)
-	}
-	// Handle paths array - takes precedence over path if both specified
-	if paths, ok := args["paths"].([]interface{}); ok && len(paths) > 0 {
-		var pathStrs []string
+	// paths takes precedence over path: the CLI refuses both flags together,
+	// so path is sent only when paths holds no string entries.
+	var pathStrs []string
+	if paths, ok := args["paths"].([]interface{}); ok {
 		for _, p := range paths {
 			if ps, ok := p.(string); ok {
 				pathStrs = append(pathStrs, ps)
 			}
 		}
-		if len(pathStrs) > 0 {
-			cmdArgs = append(cmdArgs, "--paths", strings.Join(pathStrs, ","))
-		}
+	}
+	if len(pathStrs) > 0 {
+		cmdArgs = append(cmdArgs, "--paths", strings.Join(pathStrs, ","))
+	} else if path, ok := args["path"].(string); ok {
+		cmdArgs = append(cmdArgs, "--path", path)
 	}
 	if pattern, ok := args["pattern"].(string); ok {
 		cmdArgs = append(cmdArgs, "--pattern", pattern)
