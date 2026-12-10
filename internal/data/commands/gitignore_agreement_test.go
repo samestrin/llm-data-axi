@@ -389,20 +389,14 @@ func commandName(args []string) string {
 	return args[0]
 }
 
-// writeUnreadableGitignore writes a mode-000 .gitignore in dir and skips the
-// test when the user running it can read the file anyway.
+// writeUnreadableGitignore makes dir/.gitignore a directory and returns its
+// path. Lstat finds it and reading it fails, as root too, where a mode-000
+// file would be read and the test would prove nothing.
 func writeUnreadableGitignore(t *testing.T, dir string) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(dir, ".gitignore")
-	if err := os.WriteFile(path, []byte("*.txt\n"), 0000); err != nil {
+	if err := os.MkdirAll(path, 0755); err != nil {
 		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(path, 0644) })
-	if _, err := os.ReadFile(path); err == nil {
-		t.Skip("running as a user that reads mode-000 files")
 	}
 	return path
 }
