@@ -134,6 +134,10 @@ func GetToolDefinitions() []ToolDefinition {
 						"properties": {
 							"path": {
 								"type": "string"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering: also report ignored test files, test directories and markers"
 							}
 						}
 					}`),
@@ -187,6 +191,10 @@ func GetToolDefinitions() []ToolDefinition {
 							"dirs": {
 								"type": "string",
 								"description": "Subdirs for per-component detection (e.g., backend,frontend)"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering: also detect from ignored marker files and test directories"
 							}
 						}
 					}`),

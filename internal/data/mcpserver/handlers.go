@@ -517,6 +517,9 @@ func buildDiscoverTestsArgs(args map[string]interface{}) []string {
 	if path, ok := args["path"].(string); ok {
 		cmdArgs = append(cmdArgs, "--path", path)
 	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
+	}
 	if getBoolDefault(args, "json", true) {
 		cmdArgs = append(cmdArgs, "--json")
 	}
@@ -565,6 +568,9 @@ func buildDetectArgs(args map[string]interface{}) []string {
 	}
 	if dirs, ok := args["dirs"].(string); ok && dirs != "" {
 		cmdArgs = append(cmdArgs, "--dirs", dirs)
+	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
 	}
 	if getBoolDefault(args, "json", true) {
 		cmdArgs = append(cmdArgs, "--json")
