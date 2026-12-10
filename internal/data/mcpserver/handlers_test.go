@@ -121,6 +121,53 @@ func TestBuildMultiexistsArgs(t *testing.T) {
 	}
 }
 
+// Defends epic 39: the CLI refuses --path with --paths, so the builder must
+// never send both. paths still wins over path, as it always has for MCP
+// callers, and a paths array with no string entries sends no --paths, so
+// path is still sent rather than the call falling back to ".".
+func TestBuildHighestArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]interface{}
+		want []string
+	}{
+		{
+			name: "path alone",
+			args: map[string]interface{}{"path": "plans"},
+			want: []string{"highest", "--path", "plans", "--json", "--min"},
+		},
+		{
+			name: "paths alone",
+			args: map[string]interface{}{"paths": []interface{}{"a", "b"}},
+			want: []string{"highest", "--paths", "a,b", "--json", "--min"},
+		},
+		{
+			name: "paths wins over path",
+			args: map[string]interface{}{"path": "plans", "paths": []interface{}{"a", "b"}},
+			want: []string{"highest", "--paths", "a,b", "--json", "--min"},
+		},
+		{
+			name: "empty paths keeps path",
+			args: map[string]interface{}{"path": "plans", "paths": []interface{}{}},
+			want: []string{"highest", "--path", "plans", "--json", "--min"},
+		},
+		{
+			name: "paths with no strings keeps path",
+			args: map[string]interface{}{"path": "plans", "paths": []interface{}{1, true}},
+			want: []string{"highest", "--path", "plans", "--json", "--min"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildHighestArgs(tt.args)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("buildHighestArgs() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildCountArgs(t *testing.T) {
 	tests := []struct {
 		name string
