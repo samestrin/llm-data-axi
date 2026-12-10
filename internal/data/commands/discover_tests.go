@@ -53,9 +53,16 @@ Output fields (TOON and --json):
   e2e_test_count: number of e2e test files
   total_test_count: unit and e2e together
 
+Follows the repository's .gitignore files, as grep does: a marker, config
+file or test directory a .gitignore ignores is not reported, and test files
+are counted without ignored files or dotfiles. A dotfile marker such as
+.mocharc.js is still detected. A .gitignore that cannot be read is exit 1
+naming it. --no-gitignore turns the rule off.
+
 Examples:
   llm-data discover-tests
-  llm-data discover-tests --path ../web --json`,
+  llm-data discover-tests --path ../web --json
+  llm-data discover-tests --no-gitignore`,
 		Args: cobra.NoArgs,
 		RunE: runDiscoverTests,
 	}

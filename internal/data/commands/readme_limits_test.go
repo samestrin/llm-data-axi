@@ -383,34 +383,29 @@ func TestReadmeLimitsStateTheGitignoreRule(t *testing.T) {
 		}
 	}
 
-	followers := []string{"catfiles", "count", "grep", "multigrep", "stats", "tree"}
+	// Epic 38 brought discover-tests, detect and highest under the rule, so
+	// the bullet names nine followers and no command left reading none.
+	followers := []string{"catfiles", "count", "detect", "discover-tests", "grep", "highest", "multigrep", "stats", "tree"}
 	for _, cmd := range followers {
 		if !strings.Contains(bullet, "`"+cmd+"`") {
 			t.Errorf("README.md ## Limits .gitignore bullet does not name `%s`, which follows the rule:\n%s", cmd, bullet)
 		}
 	}
-	for _, cmd := range []string{"discover-tests", "detect", "highest"} {
-		if !strings.Contains(bullet, "`"+cmd+"`") {
-			t.Errorf("README.md ## Limits .gitignore bullet does not name `%s` as a command that reads no .gitignore:\n%s", cmd, bullet)
-		}
+	if strings.Contains(bullet, "read no `.gitignore`") {
+		t.Errorf("README.md ## Limits .gitignore bullet still names commands that read no .gitignore, but every command it names follows the rule:\n%s", bullet)
 	}
 
-	// The bullet's two lists must match what each command's own help says,
-	// so a command that gains or loses the rule fails here, not in a search.
+	// The bullet's list must match what each command's own help says, so a
+	// command whose help drops the rule fails here, not in a search.
 	root := NewRootCmd()
-	for _, c := range []struct {
-		names   []string
-		follows bool
-	}{{followers, true}, {[]string{"discover-tests", "detect", "highest"}, false}} {
-		for _, name := range c.names {
-			cmd, _, err := root.Find([]string{name})
-			if err != nil || cmd.Name() != name {
-				t.Errorf("README names `%s`, but it is not a command", name)
-				continue
-			}
-			if got := strings.Contains(cmd.Long+cmd.Example, "gitignore"); got != c.follows {
-				t.Errorf("README says `%s` follows the .gitignore rule = %v, but its help mentions gitignore = %v", name, c.follows, got)
-			}
+	for _, name := range followers {
+		cmd, _, err := root.Find([]string{name})
+		if err != nil || cmd.Name() != name {
+			t.Errorf("README names `%s`, but it is not a command", name)
+			continue
+		}
+		if !strings.Contains(cmd.Long+cmd.Example, "gitignore") {
+			t.Errorf("README says `%s` follows the .gitignore rule, but its help does not mention gitignore", name)
 		}
 	}
 }
