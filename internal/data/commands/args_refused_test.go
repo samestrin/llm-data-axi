@@ -41,6 +41,19 @@ var refusedCases = []refusedCase{
 	{"highest positional", func(string) []string {
 		return []string{"highest", "stray"}
 	}, []string{"stray"}, "--path"},
+	// Epic 39: runHighest read --path only when --paths was empty, so
+	// `highest --path /nonexistent --paths .` exited 0 having searched only
+	// --paths. Both orders are refused, and so is an explicit --path equal to
+	// its default ".", because what matters is that the flag was passed.
+	{"highest --path and --paths", func(d string) []string {
+		return []string{"highest", "--path", filepath.Join(d, "nonexistent"), "--paths", d}
+	}, []string{"--path", "--paths"}, "--paths"},
+	{"highest --paths then --path", func(d string) []string {
+		return []string{"highest", "--paths", d, "--path", d}
+	}, []string{"--path", "--paths"}, "--paths"},
+	{"highest --path . and --paths", func(d string) []string {
+		return []string{"highest", "--path", ".", "--paths", d}
+	}, []string{"--path", "--paths"}, "--paths"},
 	{"count positional", func(d string) []string {
 		return []string{"count", "stray", "--lines", "--path", d}
 	}, []string{"stray"}, "--path"},

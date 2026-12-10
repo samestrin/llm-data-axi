@@ -272,14 +272,14 @@ func GetToolDefinitions() []ToolDefinition {
 						"properties": {
 							"path": {
 								"type": "string",
-								"description": "Directory to search in (default: current directory)"
+								"description": "Directory to search in (default: current directory). Ignored when paths holds a directory: paths takes precedence and path is not sent"
 							},
 							"paths": {
 								"type": "array",
 								"items": {
 									"type": "string"
 								},
-								"description": "Multiple dirs to search"
+								"description": "Multiple dirs to search. Takes precedence over path: when it holds a directory, path is not sent"
 							},
 							"pattern": {
 								"type": "string",

@@ -97,6 +97,15 @@ Examples:
 }
 
 func runHighest(cmd *cobra.Command, args []string) error {
+	// --path defaults to ".", so only Changed can tell a given --path from
+	// the default one that --paths would silently replace.
+	if cmd.Flags().Changed("path") && cmd.Flags().Changed("paths") {
+		return &usageHelpError{
+			err:  &output.UsageError{Msg: "--path and --paths were both given: --path would be ignored"},
+			help: []string{"Pass one directory as --path <dir>, or several as --paths <dir>,<dir>, not both"},
+		}
+	}
+
 	// Collect search paths
 	var searchPaths []string
 	if len(highestPaths) > 0 {
