@@ -109,6 +109,26 @@ func TestDiscoverTestsReadsNestedGitignore(t *testing.T) {
 	}
 }
 
+// Defends skipDir in the count: a .git below the counted directory is
+// another repository's internals, not the project's tests. --no-gitignore
+// counts it, as grep then searches it.
+func TestDiscoverTestsSkipsNestedGitDir(t *testing.T) {
+	dir := gitignoreProject(t, "",
+		"tests/app.test.js",
+		"tests/.git/x.test.js",
+	)
+
+	got := discoverTestsJSONAt(t, dir)
+	if got.UnitTestCount != 1 {
+		t.Errorf("tests/.git must not be counted: want 1 test file; got %+v", got)
+	}
+
+	all := discoverTestsJSONAt(t, dir, "--no-gitignore")
+	if all.UnitTestCount != 2 {
+		t.Errorf("--no-gitignore must count tests/.git too; got %+v", all)
+	}
+}
+
 // Defends the lookups by name: an ignored tests/ directory was reported as
 // the project's test directory.
 func TestDiscoverTestsIgnoredTestDirNotReported(t *testing.T) {
@@ -148,9 +168,11 @@ func TestDiscoverTestsUnreadableGitignoreIsAnError(t *testing.T) {
 	for _, tc := range []struct{ name, at string }{
 		{"root", ".gitignore"},
 		{"nested", filepath.Join("tests", ".gitignore")},
+		{"e2e", filepath.Join("e2e", ".gitignore")},
+		{"colocated", filepath.Join("src", ".gitignore")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := gitignoreProject(t, "", "tests/app.test.js")
+			dir := gitignoreProject(t, "", "tests/app.test.js", "e2e/login.spec.ts", "src/app.test.ts")
 			locked := filepath.Join(dir, tc.at)
 			if err := os.WriteFile(locked, []byte("*.test.js\n"), 0o000); err != nil {
 				t.Fatal(err)
