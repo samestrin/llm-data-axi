@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -1184,4 +1185,42 @@ func TestJSONQueryFileAndPathSurviveNormalization(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("buildArgs(json_query) = %q, want %q", got, want)
 	}
+}
+
+// Defends epic 38 T3 for MCP clients: highest now applies the .gitignore
+// rule, so a client ranking an ignored directory (a .planning/ listed in
+// .gitignore) got next "1" with no way to restore the real answer. The tool
+// must advertise no_gitignore and pass it through as --no-gitignore.
+func TestBuildHighestArgsPassesNoGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		args map[string]interface{}
+		want []string
+	}{
+		{map[string]interface{}{"path": "p"}, []string{"highest", "--path", "p", "--json", "--min"}},
+		{map[string]interface{}{"path": "p", "no_gitignore": true}, []string{"highest", "--path", "p", "--no-gitignore", "--json", "--min"}},
+		{map[string]interface{}{"path": "p", "no_gitignore": false}, []string{"highest", "--path", "p", "--json", "--min"}},
+	} {
+		if got := buildHighestArgs(tc.args); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("buildHighestArgs(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+
+	for _, tool := range GetToolDefinitions() {
+		if tool.Name != ToolPrefix+"highest" {
+			continue
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.Properties["no_gitignore"].Type != "boolean" {
+			t.Errorf("highest schema must advertise no_gitignore as a boolean: %s", tool.InputSchema)
+		}
+		return
+	}
+	t.Fatal("no highest tool registered")
 }

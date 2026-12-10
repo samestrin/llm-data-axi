@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -539,5 +540,101 @@ func TestCalculateNext(t *testing.T) {
 				t.Errorf("calculateNext(%s, %s) = %s, want %s", tt.version, tt.prefix, got, tt.want)
 			}
 		})
+	}
+}
+
+// highestGitignoreFixture is a plans directory whose root .gitignore ignores
+// 9.0_ignored, the entry that would otherwise be the highest.
+func highestGitignoreFixture(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(realTempDir(t), "plans")
+	for _, d := range []string{"1.0_first", "2.0_second", "9.0_ignored"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("9.0_ignored/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Defends epic 38: highest read no .gitignore, so an ignored directory was
+// reported as the highest and the next number was computed from it.
+// --no-gitignore restores the old answer, for --path and for --paths.
+func TestHighestFollowsGitignore(t *testing.T) {
+	dir := highestGitignoreFixture(t)
+	other := filepath.Join(filepath.Dir(dir), "completed")
+	for _, d := range []string{"3.0_third", "8.0_hidden_by_rule"} {
+		if err := os.MkdirAll(filepath.Join(other, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, ".gitignore"), []byte("8.0_*\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		highest string
+		count   float64
+	}{
+		{"path", []string{"--path", dir}, "2.0", 2},
+		{"path/no-gitignore", []string{"--path", dir, "--no-gitignore"}, "9.0", 3},
+		{"paths", []string{"--paths", dir + "," + other, "--pattern", `^(\d+)\.(\d+)[-_]`}, "3.0", 3},
+		{"paths/no-gitignore", []string{"--paths", dir + "," + other, "--pattern", `^(\d+)\.(\d+)[-_]`, "--no-gitignore"}, "9.0", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"highest", "--type", "dir", "--json"}, tc.args...)
+			code, stdout, _ := runCLI(t, args...)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stdout)
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+			}
+			if got["highest"] != tc.highest || got["count"] != tc.count {
+				t.Errorf("want highest %s count %v, got %s", tc.highest, tc.count, stdout)
+			}
+		})
+	}
+}
+
+// Defends highest against dotfile entries: the rule drops them unless
+// --no-gitignore is given, as it does for every walk that shares it.
+func TestHighestSkipsDotfilesUnlessNoGitignore(t *testing.T) {
+	dir := realTempDir(t)
+	for _, f := range []string{"1-a.md", ".7-hidden.md"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		extra []string
+		want  string
+	}{{nil, "1-a.md"}, {[]string{"--no-gitignore"}, ".7-hidden.md"}} {
+		args := append([]string{"highest", "--path", dir, "--pattern", `(\d+)-`, "--json"}, tc.extra...)
+		code, stdout, _ := runCLI(t, args...)
+		var got map[string]any
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+		if code != 0 || got["name"] != tc.want {
+			t.Errorf("%v: exit %d, want name %s, got %s", tc.extra, code, tc.want, stdout)
+		}
+	}
+}
+
+// Defends highest against an unreadable .gitignore read as an empty one:
+// the ignored entries would rank again, with exit 0.
+func TestHighestUnreadableGitignoreIsAnError(t *testing.T) {
+	dir, gitignorePath := unreadableGitignoreDir(t)
+	for _, args := range [][]string{
+		{"highest", "--path", dir, "--json"},
+		{"highest", "--paths", dir, "--json"},
+	} {
+		code, stdout, _ := runCLI(t, args...)
+		assertGitignoreError(t, code, stdout, gitignorePath)
 	}
 }

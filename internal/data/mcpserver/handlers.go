@@ -664,6 +664,9 @@ func buildHighestArgs(args map[string]interface{}) []string {
 	if prefix, ok := args["prefix"].(string); ok {
 		cmdArgs = append(cmdArgs, "--prefix", prefix)
 	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
+	}
 	if getBoolDefault(args, "json", true) {
 		cmdArgs = append(cmdArgs, "--json")
 	}

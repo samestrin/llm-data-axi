@@ -148,16 +148,27 @@ func runHighest(cmd *cobra.Command, args []string) error {
 
 	var versioned []versionedEntry
 
+	noGitignore, _ := cmd.Flags().GetBool("no-gitignore")
 	for _, searchPath := range searchPaths {
+		rule, err := newWalkRule(searchPath, true, noGitignore)
+		if err != nil {
+			return err
+		}
+
 		// Read directory entries
 		entries, err := os.ReadDir(searchPath)
 		if err != nil {
 			return fmt.Errorf("failed to read directory %s: %w", showPaths(searchPath).shown, err)
 		}
 
-		// Filter by type
+		// Filter by the .gitignore rule, then by type
 		var candidates []os.DirEntry
 		for _, e := range entries {
+			if skip, err := highestSkips(rule, searchPath, e); err != nil {
+				return err
+			} else if skip {
+				continue
+			}
 			switch highestType {
 			case "dir":
 				if e.IsDir() {
@@ -246,6 +257,16 @@ func runHighest(cmd *cobra.Command, args []string) error {
 	return formatter.Print(result, func(w io.Writer, data interface{}) {
 		printHighestResult(w, data.(HighestResult))
 	})
+}
+
+// highestSkips reports whether the rule leaves out entry e of dir, as a walk
+// of dir would.
+func highestSkips(rule *walkRule, dir string, e os.DirEntry) (bool, error) {
+	info, err := e.Info()
+	if err != nil {
+		return false, fmt.Errorf("failed to read %s: %w", showPaths(dir).show(filepath.Join(dir, e.Name())), err)
+	}
+	return rule.skipFile(filepath.Join(dir, e.Name()), info), nil
 }
 
 func printHighestResult(w io.Writer, r HighestResult) {

@@ -285,6 +285,10 @@ func GetToolDefinitions() []ToolDefinition {
 							"prefix": {
 								"type": "string",
 								"description": "Prefix filter (e.g., 01-)"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering: also rank ignored and hidden entries"
 							}
 						}
 					}`),
