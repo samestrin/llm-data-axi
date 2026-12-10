@@ -81,6 +81,17 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("path is not a directory: %s", path)
 	}
 
+	noGitignore, _ := cmd.Flags().GetBool("no-gitignore")
+	rule, err := newWalkRule(path, true, noGitignore)
+	if err != nil {
+		return err
+	}
+	// The lookups by name pass over an entry the .gitignore files ignore,
+	// but not a dotfile: .mocharc.js is a marker, not a hidden file.
+	ignored := func(p string) bool { return rule.ignorer != nil && rule.ignorer.IsIgnored(p) }
+	fileFound := func(p string) bool { return fileExists(p) && !ignored(p) }
+	dirFound := func(p string) bool { return dirExists(p) && !ignored(p) }
+
 	result := map[string]interface{}{
 		"pattern":          "UNKNOWN",
 		"framework":        "",
@@ -108,7 +119,7 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	}
 
 	for marker, framework := range frameworkMarkers {
-		if fileExists(filepath.Join(path, marker)) {
+		if fileFound(filepath.Join(path, marker)) {
 			result["framework"] = framework
 			break
 		}
@@ -131,7 +142,7 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	}
 
 	for _, cfg := range testConfigs {
-		if fileExists(filepath.Join(path, cfg.file)) {
+		if fileFound(filepath.Join(path, cfg.file)) {
 			result["test_runner"] = cfg.runner
 			result["config_file"] = cfg.file
 			break
@@ -141,7 +152,7 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	// Check package.json for test runner hints
 	if result["test_runner"] == "" {
 		packageJSON := filepath.Join(path, "package.json")
-		if fileExists(packageJSON) {
+		if fileFound(packageJSON) {
 			content, _ := os.ReadFile(packageJSON)
 			contentStr := string(content)
 			if strings.Contains(contentStr, "vitest") {
@@ -157,7 +168,7 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	// Detect source directory
 	sourceDirs := []string{"src", "lib", "app", "source", "packages"}
 	for _, srcDir := range sourceDirs {
-		if dirExists(filepath.Join(path, srcDir)) {
+		if dirFound(filepath.Join(path, srcDir)) {
 			result["source_dir"] = srcDir + "/"
 			break
 		}
@@ -167,9 +178,13 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	testDirs := []string{"tests", "test", "__tests__", "spec", "specs"}
 	for _, testDir := range testDirs {
 		testPath := filepath.Join(path, testDir)
-		if dirExists(testPath) {
+		if dirFound(testPath) {
 			result["test_dir"] = testDir + "/"
-			result["unit_test_count"] = countTestFiles(testPath)
+			count, err := countTestFiles(rule, testPath)
+			if err != nil {
+				return err
+			}
+			result["unit_test_count"] = count
 			break
 		}
 	}
@@ -178,9 +193,13 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	e2eDirs := []string{"e2e", "e2e-tests", "cypress", "playwright"}
 	for _, e2eDir := range e2eDirs {
 		e2ePath := filepath.Join(path, e2eDir)
-		if dirExists(e2ePath) {
+		if dirFound(e2ePath) {
 			result["e2e_dir"] = e2eDir + "/"
-			result["e2e_test_count"] = countTestFiles(e2ePath)
+			count, err := countTestFiles(rule, e2ePath)
+			if err != nil {
+				return err
+			}
+			result["e2e_test_count"] = count
 			break
 		}
 	}
@@ -189,7 +208,10 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	colocatedCount := 0
 	if srcDir, ok := result["source_dir"].(string); ok && srcDir != "" {
 		srcPath := filepath.Join(path, strings.TrimSuffix(srcDir, "/"))
-		colocatedCount = countColocatedTests(srcPath)
+		colocatedCount, err = countColocatedTests(rule, srcPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Determine pattern
@@ -245,12 +267,25 @@ func printDiscoverTestsText(w io.Writer, data interface{}) {
 	fmt.Fprintf(w, "TOTAL_TEST_COUNT: %d\n", r.TotalTestCount)
 }
 
-func countTestFiles(dir string) int {
+// countTestFiles counts the test files under dir, walked as grep walks: a
+// .gitignore that cannot be read is an error, not a count.
+func countTestFiles(rule *walkRule, dir string) (int, error) {
 	count := 0
 	testPatterns := []string{".test.", ".spec.", "_test.", "_spec."}
 
-	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
+			if info != nil && info.IsDir() {
+				if rule.skipDir(path, info) {
+					return filepath.SkipDir
+				}
+				if err == nil {
+					return rule.enterDir(path)
+				}
+			}
+			return nil
+		}
+		if rule.skipFile(path, info) {
 			return nil
 		}
 		name := info.Name()
@@ -263,26 +298,10 @@ func countTestFiles(dir string) int {
 		return nil
 	})
 
-	return count
+	return count, err
 }
 
-func countColocatedTests(dir string) int {
-	count := 0
-	testPatterns := []string{".test.", ".spec.", "_test.", "_spec."}
-
-	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return nil
-		}
-		name := info.Name()
-		for _, pattern := range testPatterns {
-			if strings.Contains(name, pattern) {
-				count++
-				break
-			}
-		}
-		return nil
-	})
-
-	return count
+// countColocatedTests counts the test files beside the sources under dir.
+func countColocatedTests(rule *walkRule, dir string) (int, error) {
+	return countTestFiles(rule, dir)
 }
