@@ -1,15 +1,19 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/file"
 	"github.com/expr-lang/expr/parser"
+	"github.com/expr-lang/expr/parser/lexer"
 	"github.com/samestrin/llm-data-axi/v2/pkg/output"
 	"github.com/spf13/cobra"
 )
@@ -105,42 +109,47 @@ func runMath(cmd *cobra.Command, args []string) error {
 		},
 	}
 
-	tree, err := parser.Parse(expression)
+	// expr's parser reads an integer literal as an int64, so a literal
+	// outside int64 is replaced by a name only the exact evaluator resolves.
+	parsed, literals := replaceBigIntegerLiterals(expression)
+	tree, err := parser.Parse(parsed)
 	if err != nil {
-		return fmt.Errorf("invalid expression: %v", err)
+		return fmt.Errorf("invalid expression: %v", callersSnippet(err, expression, literals))
 	}
 	// Only arithmetic is checked for exactness below. Any other construct (a
 	// ternary, a comparison, int()) would reach expr.Run unchecked, where an
 	// integer is an int64 that wraps, so it is refused before anything runs.
-	if construct := unsupportedMathConstruct(tree.Node); construct != "" {
+	if construct := unsupportedMathConstruct(tree.Node, literals); construct != "" {
 		return fmt.Errorf("math: %s: %s is not supported: math takes numbers, + - * / %% ** and %s", expression, construct, strings.Join(mathHelpers, ", "))
 	}
 
-	// Compile and run expression
-	// Disable builtins that conflict with Go 1.24's new builtin functions
-	program, err := expr.Compile(expression,
-		expr.Env(env),
-		expr.DisableBuiltin("min"),
-		expr.DisableBuiltin("max"),
-		expr.DisableBuiltin("ceil"),
-		expr.DisableBuiltin("floor"),
-		expr.DisableBuiltin("abs"),
-		expr.DisableBuiltin("round"),
-	)
-	if err != nil {
-		return fmt.Errorf("invalid expression: %v", err)
-	}
-
 	var result any
-	integer, exact, err := exactInteger(tree.Node, expression)
+	integer, exact, err := exactInteger(tree.Node, expression, literals)
 	if err != nil {
 		return err
 	}
 	if exact {
 		result = integer
 	} else {
-		if err := checkFloatOperands(tree.Node, expression); err != nil {
+		if err := checkFloatOperands(tree.Node, expression, literals); err != nil {
 			return err
+		}
+		// Disable builtins that conflict with Go 1.24's new builtin
+		// functions. The patch hands expr the exact value of each integer
+		// sub-expression, which expr would otherwise recompute in float64:
+		// 2**60 - (2**60 - 1) is 0 there, not 1.
+		program, err := expr.Compile(parsed,
+			expr.Env(env),
+			expr.Patch(exactOperandPatcher{expression: expression, literals: literals}),
+			expr.DisableBuiltin("min"),
+			expr.DisableBuiltin("max"),
+			expr.DisableBuiltin("ceil"),
+			expr.DisableBuiltin("floor"),
+			expr.DisableBuiltin("abs"),
+			expr.DisableBuiltin("round"),
+		)
+		if err != nil {
+			return fmt.Errorf("invalid expression: %v", callersSnippet(err, expression, literals))
 		}
 		result, err = expr.Run(program, env)
 		if err != nil {
@@ -222,8 +231,8 @@ var mathHelpers = []string{"abs", "round", "min", "max", "floor", "ceil", "sqrt"
 // unsupportedMathConstruct names the outermost construct in node that math
 // does not evaluate, or returns "". The walk descends only into kinds
 // mathConstruct allows, so a kind it does not know is refused, never skipped.
-func unsupportedMathConstruct(node ast.Node) string {
-	construct, allowed := mathConstruct(node)
+func unsupportedMathConstruct(node ast.Node, literals map[string]*big.Int) string {
+	construct, allowed := mathConstruct(node, literals)
 	if !allowed {
 		return construct
 	}
@@ -239,7 +248,7 @@ func unsupportedMathConstruct(node ast.Node) string {
 		children = n.Arguments
 	}
 	for _, child := range children {
-		if construct := unsupportedMathConstruct(child); construct != "" {
+		if construct := unsupportedMathConstruct(child, literals); construct != "" {
 			return construct
 		}
 	}
@@ -248,8 +257,9 @@ func unsupportedMathConstruct(node ast.Node) string {
 
 // mathConstruct decides one node, not its children: allowed, or the name of
 // the construct for the error. Number literals, unary + and -, the six
-// arithmetic operators and calls to mathHelpers are allowed.
-func mathConstruct(node ast.Node) (string, bool) {
+// arithmetic operators and calls to mathHelpers are allowed, as are the
+// names replaceBigIntegerLiterals gave to integer literals outside int64.
+func mathConstruct(node ast.Node, literals map[string]*big.Int) (string, bool) {
 	switch n := node.(type) {
 	case *ast.IntegerNode, *ast.FloatNode:
 		return "", true
@@ -282,6 +292,9 @@ func mathConstruct(node ast.Node) (string, bool) {
 	case *ast.NilNode:
 		return "nil", false
 	case *ast.IdentifierNode:
+		if _, ok := literals[n.Value]; ok {
+			return "", true
+		}
 		return "the name " + n.Value, false
 	case *ast.BoolNode:
 		return fmt.Sprintf("the boolean %v", n.Value), false
@@ -311,12 +324,16 @@ func mathConstruct(node ast.Node) (string, bool) {
 	return fmt.Sprintf("%T", node), false
 }
 
-func exactInteger(node ast.Node, expression string) (*big.Int, bool, error) {
+func exactInteger(node ast.Node, expression string, literals map[string]*big.Int) (*big.Int, bool, error) {
 	switch n := node.(type) {
 	case *ast.IntegerNode:
 		return big.NewInt(int64(n.Value)), true, nil
+	case *ast.IdentifierNode:
+		if value, ok := literals[n.Value]; ok {
+			return value, true, nil
+		}
 	case *ast.UnaryNode:
-		value, exact, err := exactInteger(n.Node, expression)
+		value, exact, err := exactInteger(n.Node, expression, literals)
 		if err != nil || !exact {
 			return nil, false, err
 		}
@@ -327,11 +344,11 @@ func exactInteger(node ast.Node, expression string) (*big.Int, bool, error) {
 			return value, true, nil
 		}
 	case *ast.BinaryNode:
-		left, exact, err := exactInteger(n.Left, expression)
+		left, exact, err := exactInteger(n.Left, expression, literals)
 		if err != nil || !exact {
 			return nil, false, err
 		}
-		right, exact, err := exactInteger(n.Right, expression)
+		right, exact, err := exactInteger(n.Right, expression, literals)
 		if err != nil || !exact {
 			return nil, false, err
 		}
@@ -409,8 +426,8 @@ func powerFitsBitLimit(base, exponent *big.Int, limit int) bool {
 	return true
 }
 
-func checkFloatOperands(node ast.Node, expression string) error {
-	if value, exact, err := exactInteger(node, expression); err != nil {
+func checkFloatOperands(node ast.Node, expression string, literals map[string]*big.Int) error {
+	if value, exact, err := exactInteger(node, expression, literals); err != nil {
 		return err
 	} else if exact {
 		if !value.IsInt64() || value.Int64() < -mathMaxExactInteger || value.Int64() > mathMaxExactInteger {
@@ -421,26 +438,145 @@ func checkFloatOperands(node ast.Node, expression string) error {
 
 	switch n := node.(type) {
 	case *ast.UnaryNode:
-		return checkFloatOperands(n.Node, expression)
+		return checkFloatOperands(n.Node, expression, literals)
 	case *ast.BinaryNode:
-		if err := checkFloatOperands(n.Left, expression); err != nil {
+		if err := checkFloatOperands(n.Left, expression, literals); err != nil {
 			return err
 		}
-		return checkFloatOperands(n.Right, expression)
+		return checkFloatOperands(n.Right, expression, literals)
 	case *ast.CallNode:
 		for _, argument := range n.Arguments {
-			if err := checkFloatOperands(argument, expression); err != nil {
+			if err := checkFloatOperands(argument, expression, literals); err != nil {
 				return err
 			}
 		}
 	case *ast.BuiltinNode:
 		for _, argument := range n.Arguments {
-			if err := checkFloatOperands(argument, expression); err != nil {
+			if err := checkFloatOperands(argument, expression, literals); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// exactOperandPatcher replaces each integer sub-expression of a float64
+// expression with its exact value. checkFloatOperands has already refused
+// one beyond 2^53, so every value it writes is exact in float64; a value it
+// skips (an int64-overflowing child of an allowed sub-expression, such as
+// 2**64 in 2**64 - 2**64) is replaced when its parent is.
+type exactOperandPatcher struct {
+	expression string
+	literals   map[string]*big.Int
+}
+
+func (p exactOperandPatcher) Visit(node *ast.Node) {
+	value, exact, err := exactInteger(*node, p.expression, p.literals)
+	if err != nil || !exact || !value.IsInt64() {
+		return
+	}
+	if v := value.Int64(); v >= -mathMaxExactInteger && v <= mathMaxExactInteger {
+		*node = &ast.IntegerNode{Value: int(v)}
+	}
+}
+
+// replaceBigIntegerLiterals returns expression with each integer literal
+// that expr's parser cannot read as an int64 replaced by a name, and the
+// literal's value under that name. Each name is padded with _ to its
+// literal's length, so an error's line and column are the same in both. It
+// reads the literals with expr's own
+// lexer and expr's own rules (_ separators, 0x 0o 0b prefixes, a leading 0
+// still decimal), so it replaces exactly the literals the parser would
+// refuse. The names start with a prefix that occurs nowhere in expression,
+// so no name the caller wrote can resolve to a literal.
+func replaceBigIntegerLiterals(expression string) (string, map[string]*big.Int) {
+	source := file.NewSource(expression)
+	tokens, err := lexer.Lex(source)
+	if err != nil {
+		return expression, nil
+	}
+	prefix := "mathBigLiteral"
+	for strings.Contains(expression, prefix) {
+		prefix += "_"
+	}
+	// A token's location is a line and a rune column, so the rewrite works
+	// on the runes of the source the lexer read.
+	runes := []rune(source.Content())
+	lineStarts := []int{0}
+	for i, r := range runes {
+		if r == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	var literals map[string]*big.Int
+	var rewritten strings.Builder
+	next := 0
+	for _, token := range tokens {
+		if token.Kind != lexer.Number {
+			continue
+		}
+		value, ok := bigIntegerLiteral(token.Value)
+		if !ok || token.Line < 1 || token.Line > len(lineStarts) {
+			continue
+		}
+		start := lineStarts[token.Line-1] + token.Column
+		end := start + len([]rune(token.Value))
+		if start < next || end > len(runes) || string(runes[start:end]) != token.Value {
+			continue
+		}
+		if literals == nil {
+			literals = map[string]*big.Int{}
+		}
+		name := fmt.Sprintf("%s%d", prefix, len(literals))
+		if pad := end - start - len(name); pad > 0 {
+			name += strings.Repeat("_", pad)
+		}
+		literals[name] = value
+		rewritten.WriteString(string(runes[next:start]))
+		rewritten.WriteString(name)
+		next = end
+	}
+	if literals == nil {
+		return expression, nil
+	}
+	rewritten.WriteString(string(runes[next:]))
+	return rewritten.String(), literals
+}
+
+// callersSnippet rebinds an expr error found in the rewritten expression to
+// the caller's expression, so its snippet shows what the caller wrote, not
+// the names replaceBigIntegerLiterals gave the big literals.
+func callersSnippet(err error, expression string, literals map[string]*big.Int) error {
+	var exprErr *file.Error
+	if literals != nil && errors.As(err, &exprErr) {
+		return exprErr.Bind(file.NewSource(expression))
+	}
+	return err
+}
+
+// bigIntegerLiteral reads a number token the way expr's parser does and
+// returns its value when it is an integer the parser refuses for being
+// outside int64. A float, an int64 or a malformed literal is not one.
+func bigIntegerLiteral(token string) (*big.Int, bool) {
+	value := strings.ReplaceAll(token, "_", "")
+	lower := strings.ToLower(value)
+	base := 10
+	switch {
+	case strings.HasPrefix(lower, "0x"):
+		base = 0
+	case strings.ContainsAny(lower, ".e"):
+		return nil, false
+	case strings.HasPrefix(lower, "0b"), strings.HasPrefix(lower, "0o"):
+		base = 0
+	}
+	if _, err := strconv.ParseInt(value, base, 64); err == nil {
+		return nil, false
+	}
+	integer, ok := new(big.Int).SetString(value, base)
+	if !ok {
+		return nil, false
+	}
+	return integer, true
 }
 
 // nonFiniteResult names why v is not a finite number, or returns nil. An

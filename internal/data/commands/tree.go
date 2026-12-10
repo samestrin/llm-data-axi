@@ -153,7 +153,10 @@ func runTree(cmd *cobra.Command, args []string) error {
 	}
 
 	// Build tree structure
-	entries := builder.buildTreeEntries(path, 0, treeDepth)
+	entries, err := builder.buildTreeEntries(path, 0, treeDepth)
+	if err != nil {
+		return err
+	}
 	if entries == nil {
 		// State the empty list, not null: a nil slice marshals to null in
 		// JSON and TOON even without omitempty.
@@ -209,21 +212,27 @@ func treeEmptyHelp() []string {
 	return append(help, "Run `llm-data tree --path <parent>` to check the parent directory")
 }
 
-// buildTreeEntries builds a structured tree of entries
-func (b *treeBuilder) buildTreeEntries(currentPath string, depth, maxDepth int) []*TreeEntry {
+// buildTreeEntries builds a structured tree of entries. A .gitignore in a
+// directory it enters that cannot be read is an error, as at the root.
+func (b *treeBuilder) buildTreeEntries(currentPath string, depth, maxDepth int) ([]*TreeEntry, error) {
 	if depth > maxDepth {
-		return nil
+		return nil, nil
 	}
 
 	// Check if we've hit the entry limit
 	if b.maxEntries > 0 && b.entryCount >= b.maxEntries {
 		b.truncated = true
-		return nil
+		return nil, nil
 	}
 
 	entries, err := os.ReadDir(currentPath)
 	if err != nil {
-		return nil
+		return nil, nil
+	}
+	if b.ignorer != nil {
+		if err := b.ignorer.EnterDir(currentPath); err != nil {
+			return nil, err
+		}
 	}
 
 	// Filter and sort entries
@@ -284,7 +293,11 @@ func (b *treeBuilder) buildTreeEntries(currentPath string, depth, maxDepth int) 
 
 		if entry.IsDir() {
 			treeEntry.Type = "dir"
-			treeEntry.Items = b.buildTreeEntries(fullPath, depth+1, maxDepth)
+			items, err := b.buildTreeEntries(fullPath, depth+1, maxDepth)
+			if err != nil {
+				return nil, err
+			}
+			treeEntry.Items = items
 		} else {
 			treeEntry.Type = "file"
 			if treeSizes {
@@ -297,7 +310,7 @@ func (b *treeBuilder) buildTreeEntries(currentPath string, depth, maxDepth int) 
 		result = append(result, treeEntry)
 	}
 
-	return result
+	return result, nil
 }
 
 // isDefaultExcluded checks if a directory name is in the default excludes list

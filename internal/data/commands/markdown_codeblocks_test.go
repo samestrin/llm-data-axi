@@ -431,3 +431,54 @@ func TestMarkdownCodeblocksFenceWithinThreeSpacesIsABlock(t *testing.T) {
 		t.Fatalf("blocks = %+v total %d, want %+v total 3: a fence at columns 1 to 3 opens a block", r.Blocks, r.Total, want)
 	}
 }
+
+// Defends the v2.2.0 gate finding markdown-codeblocks-crlf-input: the
+// opening fence needed "\n" straight after the language, so in a CRLF file
+// the "\r" stopped every match and a file with a Go block reported total: 0
+// with exit 0, the same answer as a file with no blocks. A CRLF file must
+// list the same blocks, with the same code, as its LF twin: no "\r" is left
+// on the language or on any line of the code.
+func TestMarkdownCodeblocksReadsCRLFFiles(t *testing.T) {
+	lf := strings.Join([]string{
+		"# Doc",
+		"",
+		"```go",
+		"package main",
+		"",
+		"func main() {}",
+		"```",
+		"",
+		"```",
+		"plain",
+		"```",
+	}, "\n") + "\n"
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+
+	want := []MarkdownCodeblock{
+		{Number: 1, Language: "go", Code: "package main\n\nfunc main() {}"},
+		{Number: 2, Language: "(no language)", Code: "plain"},
+	}
+	for name, content := range map[string]string{"lf.md": lf, "crlf.md": crlf} {
+		r := codeblocksJSON(t, writeMarkdown(t, name, content))
+		if !codeblocksEqual(r.Blocks, want) || r.Total != 2 {
+			t.Errorf("%s: blocks = %+v total %d, want %+v total 2", name, r.Blocks, r.Total, want)
+		}
+	}
+
+	l := codeblocksListJSON(t, "--language", "go", writeMarkdown(t, "crlf-list.md", crlf))
+	if l.Total != 1 || len(l.Blocks) != 1 || l.Blocks[0].Language != "go" {
+		t.Errorf("--list --language go on a CRLF file = %+v, want the one go block", l)
+	}
+}
+
+// Defends a finding from reviewing the v2.2.0 gate: the other markdown
+// subcommands drop a leading UTF-8 byte order mark, but codeblocks did not,
+// so a fence on the first line of a BOM file missed the ^ anchor and the
+// file reported total: 0 with exit 0.
+func TestMarkdownCodeblocksReadsAFileWithABOM(t *testing.T) {
+	r := codeblocksJSON(t, writeMarkdown(t, "bom.md", "\xef\xbb\xbf```go\r\nfmt.Println(1)\r\n```\r\n"))
+	want := []MarkdownCodeblock{{Number: 1, Language: "go", Code: "fmt.Println(1)"}}
+	if !codeblocksEqual(r.Blocks, want) || r.Total != 1 {
+		t.Fatalf("blocks = %+v total %d, want %+v total 1", r.Blocks, r.Total, want)
+	}
+}

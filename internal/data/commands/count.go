@@ -245,28 +245,32 @@ func runCountCheckboxes(cmd *cobra.Command, rule *walkRule, target string, info 
 	var filesToCheck []string
 
 	if info.IsDir() {
-		pattern := "*.md"
-		if countRecursive {
-			pattern = "**/*.md"
-		}
-		matches, _ := filepath.Glob(filepath.Join(target, pattern))
-		filesToCheck = keptByRule(rule, matches)
-
-		// For recursive, use Walk
-		if countRecursive {
+		if !countRecursive {
+			matches, _ := filepath.Glob(filepath.Join(target, "*.md"))
+			var err error
+			if filesToCheck, err = keptByRule(rule, matches); err != nil {
+				return err
+			}
+		} else {
 			filesToCheck = []string{}
-			filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+			err := filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
 				if err != nil {
 					return nil
 				}
 				if rule.skipDir(path, info) {
 					return filepath.SkipDir
 				}
-				if !info.IsDir() && strings.HasSuffix(path, ".md") && !rule.skipFile(path, info) {
+				if info.IsDir() {
+					return rule.enterDir(path)
+				}
+				if strings.HasSuffix(path, ".md") && !rule.skipFile(path, info) {
 					filesToCheck = append(filesToCheck, path)
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
 		}
 	} else {
 		filesToCheck = []string{target}
@@ -393,16 +397,21 @@ func countFilesZeroHelp(pattern string) []string {
 }
 
 // keptByRule returns the paths of a listing that rule does not leave out. A
-// path that cannot be stat'ed stays, as dropSpecialFiles keeps it.
-func keptByRule(rule *walkRule, paths []string) []string {
+// path that cannot be stat'ed stays, as dropSpecialFiles keeps it. A listing
+// can reach below the root, so the .gitignore of each directory down to a
+// path's own is read first, as a walk would.
+func keptByRule(rule *walkRule, paths []string) ([]string, error) {
 	var kept []string
 	for _, p := range paths {
+		if err := rule.enterDirsTo(p); err != nil {
+			return nil, err
+		}
 		if info, err := os.Lstat(p); err == nil && rule.skipFile(p, info) {
 			continue
 		}
 		kept = append(kept, p)
 	}
-	return kept
+	return kept, nil
 }
 
 // dropSpecialFiles removes the FIFOs, devices and sockets from files and
@@ -446,18 +455,24 @@ func runCountLines(cmd *cobra.Command, rule *walkRule, target string, info os.Fi
 
 	if info.IsDir() {
 		if countRecursive {
-			filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+			err := filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
 				if err != nil {
 					return nil
 				}
 				if rule.skipDir(path, info) {
 					return filepath.SkipDir
 				}
-				if !info.IsDir() && !rule.skipFile(path, info) {
+				if info.IsDir() {
+					return rule.enterDir(path)
+				}
+				if !rule.skipFile(path, info) {
 					filesToCheck = append(filesToCheck, path)
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
 		} else {
 			entries, _ := os.ReadDir(target)
 			var names []string
@@ -466,7 +481,10 @@ func runCountLines(cmd *cobra.Command, rule *walkRule, target string, info os.Fi
 					names = append(names, filepath.Join(target, e.Name()))
 				}
 			}
-			filesToCheck = keptByRule(rule, names)
+			var err error
+			if filesToCheck, err = keptByRule(rule, names); err != nil {
+				return err
+			}
 		}
 	} else {
 		filesToCheck = []string{target}
@@ -519,14 +537,17 @@ func runCountFiles(cmd *cobra.Command, rule *walkRule, target string, info os.Fi
 
 	count := 0
 	if countRecursive || strings.Contains(pattern, "**") {
-		filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+		err := filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return nil
 			}
 			if rule.skipDir(path, info) {
 				return filepath.SkipDir
 			}
-			if !info.IsDir() && !rule.skipFile(path, info) {
+			if info.IsDir() {
+				return rule.enterDir(path)
+			}
+			if !rule.skipFile(path, info) {
 				if pattern == "*" || pattern == "**/*" {
 					count++
 				} else {
@@ -538,10 +559,17 @@ func runCountFiles(cmd *cobra.Command, rule *walkRule, target string, info os.Fi
 			}
 			return nil
 		})
+		if err != nil {
+			return err
+		}
 		_ = pattern // silence unused variable warning in cases where we don't use it
 	} else {
 		matches, _ := filepath.Glob(filepath.Join(target, pattern))
-		for _, m := range keptByRule(rule, matches) {
+		kept, err := keptByRule(rule, matches)
+		if err != nil {
+			return err
+		}
+		for _, m := range kept {
 			info, err := os.Stat(m)
 			if err == nil && !info.IsDir() {
 				count++

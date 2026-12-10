@@ -623,3 +623,51 @@ func TestYAMLApplyTagRejectsWrongShapes(t *testing.T) {
 		t.Error("!!seq accepted a mapping")
 	}
 }
+
+// Defends a silent wrong answer found reviewing the v2.2.0 gate: !!int went
+// through goccy's decode into an int64, which accepts an out-of-range or
+// fractional value through a float conversion, so !!int 18446744073709551616
+// printed -9223372036854775808 and !!int 3.7 printed 3, both with exit 0.
+// A tagged integer of any size keeps every digit, as an untagged one does,
+// spellings goccy already read as an exact integer (08, 1e3) still read,
+// and a value that is not an integer is refused.
+func TestYAMLGetIntTagIsExactOrRefused(t *testing.T) {
+	for _, tc := range []struct {
+		spelling string
+		want     string
+	}{
+		{spelling: "!!int 9223372036854775807", want: "9223372036854775807"},
+		{spelling: "!!int 18446744073709551615", want: "18446744073709551615"},
+		{spelling: "!!int 18446744073709551616", want: "18446744073709551616"},
+		{spelling: "!!int -9223372036854775809", want: "-9223372036854775809"},
+		{spelling: "!!int 0x10000000000000000", want: "18446744073709551616"},
+		{spelling: "!!int 0x1F", want: "31"},
+		{spelling: "!!int 0o17", want: "15"},
+		{spelling: "!!int 017", want: "15"},
+		{spelling: "!!int 0b101", want: "5"},
+		{spelling: "!!int 1_000", want: "1000"},
+		{spelling: "!!int +5", want: "5"},
+		{spelling: "!!int -0x10", want: "-16"},
+		{spelling: "!!int 08", want: "8"},
+		{spelling: "!!int 1e3", want: "1000"},
+		{spelling: "!!int 1e19", want: "10000000000000000000"},
+		{spelling: "!!int 1e20", want: "100000000000000000000"},
+	} {
+		t.Run(tc.spelling, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.spelling+"\n")
+			got := runYAMLScalar(t, file, "--json")
+			if want := `{"key":"value","value":` + tc.want + "}\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+	for _, spelling := range []string{"!!int 3.7", "!!int 1.5e0", "!!int .inf", "!!int 0x", "!!int 4/2", "!!int 0b2", "!!int --5", "!!int +-5"} {
+		t.Run(spelling, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+spelling+"\n")
+			code, stdout, _ := runCLI(t, "yaml", "get", "--file", file, "value", "--json")
+			if code != 1 || !strings.Contains(stdout, "invalid !!int value") {
+				t.Errorf("exit %d stdout=%q, want the !!int refusal", code, stdout)
+			}
+		})
+	}
+}
