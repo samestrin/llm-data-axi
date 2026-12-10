@@ -514,3 +514,129 @@ func TestDetectDirsAllMissingCarriesHelp(t *testing.T) {
 	}
 	assertAXIHelp(t, runOK(t, "detect", "--path", dir, "--dirs", "gone1,gone2", "--axi"), wantDetectNoComponentsHelp)
 }
+
+// detectGitignoreFixture writes a project whose root .gitignore ignores its
+// go.mod and its tests/ directory, with the same again under backend/.
+func detectGitignoreFixture(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".gitignore", "go.mod", "tests/a_test.go", "backend/go.mod", "backend/tests/b_test.go"} {
+		content := "module x\n"
+		if name == ".gitignore" {
+			content = "tests/\ngo.mod\n"
+		}
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// Defends epic 38: detect read no .gitignore, so a marker file or test
+// directory the repository ignores (a vendored go.mod, a generated tests/)
+// decided the stack and has_tests, unlike every command that walks.
+// --no-gitignore, a root persistent flag, was accepted and silently ignored.
+func TestDetectFollowsGitignore(t *testing.T) {
+	dir := detectGitignoreFixture(t)
+
+	var got DetectResult
+	if err := json.Unmarshal([]byte(runOK(t, "detect", "--path", dir, "--json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Stack != "unknown" || got.HasTests {
+		t.Errorf("ignored go.mod and tests/: stack %q, has_tests %v; want unknown, false", got.Stack, got.HasTests)
+	}
+
+	got = DetectResult{}
+	if err := json.Unmarshal([]byte(runOK(t, "detect", "--path", dir, "--no-gitignore", "--json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Stack != "go" || !got.HasTests {
+		t.Errorf("--no-gitignore: stack %q, has_tests %v; want go, true", got.Stack, got.HasTests)
+	}
+}
+
+// Defends the --dirs half of epic 38: each component is detected under the
+// rule of the --path it sits in, so the root .gitignore reaches backend/.
+func TestDetectDirsFollowsGitignore(t *testing.T) {
+	dir := detectGitignoreFixture(t)
+	for _, tc := range []struct {
+		flag  []string
+		stack string
+		tests bool
+	}{
+		{nil, "unknown", false},
+		{[]string{"--no-gitignore"}, "go", true},
+	} {
+		args := append([]string{"detect", "--path", dir, "--dirs", "backend", "--json"}, tc.flag...)
+		doc := parseDetectDirsDoc(t, runOK(t, args...))
+		raw, err := json.Marshal(doc.Components["backend"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got DetectResult
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Stack != tc.stack || got.HasTests != tc.tests {
+			t.Errorf("%v: backend stack %q, has_tests %v; want %q, %v", tc.flag, got.Stack, got.HasTests, tc.stack, tc.tests)
+		}
+	}
+}
+
+// Defends the line epic 38 draws for detect: the walk rule leaves dotfiles
+// out of a walk, but a marker is looked up by name, so a dotfile marker the
+// .gitignore does not ignore is still found. None of today's markers is a
+// dotfile; this keeps the lookup from borrowing skipFile when one arrives.
+func TestDetectMarkerKeepsDotfiles(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".gitignore", ".nvmrc", ".ignored"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(".ignored\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rule, err := newWalkRule(dir, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !markerExists(rule, filepath.Join(dir, ".nvmrc")) {
+		t.Error("a dotfile marker the .gitignore does not ignore must be found")
+	}
+	if markerExists(rule, filepath.Join(dir, ".ignored")) {
+		t.Error("a dotfile marker the .gitignore ignores must not be found")
+	}
+}
+
+// Defends epic 38's error path: a .gitignore detect cannot read is not an
+// empty one. Going on would report a stack from a marker it was there to hide,
+// with exit 0. Covers the root and a component's own .gitignore under --dirs.
+func TestDetectUnreadableGitignoreIsAnError(t *testing.T) {
+	t.Run("root", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitignorePath := writeUnreadableGitignore(t, dir)
+		code, stdout, _ := runCLI(t, "detect", "--path", dir, "--json")
+		assertGitignoreError(t, code, stdout, gitignorePath)
+	})
+	t.Run("dirs", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitignorePath := writeUnreadableGitignore(t, filepath.Join(dir, "backend"))
+		code, stdout, _ := runCLI(t, "detect", "--path", dir, "--dirs", "backend", "--json")
+		assertGitignoreError(t, code, stdout, gitignorePath)
+	})
+}

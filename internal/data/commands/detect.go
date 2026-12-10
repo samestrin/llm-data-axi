@@ -85,6 +85,14 @@ func runDetect(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("path is not a directory: %s", path)
 	}
 
+	// detect walks nothing, but a marker or test directory the repository's
+	// .gitignore ignores is not detected, as a walk would not reach it.
+	noGitignore, _ := cmd.Flags().GetBool("no-gitignore")
+	rule, err := newWalkRule(path, true, noGitignore)
+	if err != nil {
+		return err
+	}
+
 	formatter := output.New(detectJSON, detectMinimal, cmd.OutOrStdout())
 
 	// Multi-directory mode
@@ -99,7 +107,11 @@ func runDetect(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: directory %q does not exist, skipping\n", dir)
 				continue
 			}
-			result.Components[dir] = detectInDir(dirPath)
+			component, err := detectInDirWith(rule, dirPath)
+			if err != nil {
+				return err
+			}
+			result.Components[dir] = component
 		}
 		result.Help = emptyHelp(len(result.Components) == 0,
 			"Check the --dirs names exist under --path",
@@ -109,7 +121,10 @@ func runDetect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Single directory mode (original behavior)
-	detectResult := detectInDir(path)
+	detectResult, err := detectInDirWith(rule, path)
+	if err != nil {
+		return err
+	}
 	return formatter.Print(detectResult, printDetectText)
 }
 
@@ -125,8 +140,21 @@ func splitDirs(s string) []string {
 	return dirs
 }
 
-// detectInDir runs project detection on a single directory.
+// detectInDir runs project detection on a single directory, reading no
+// .gitignore.
 func detectInDir(path string) DetectResult {
+	result, _ := detectInDirWith(&walkRule{root: path}, path)
+	return result
+}
+
+// detectInDirWith runs project detection on a single directory under rule,
+// first reading the .gitignore of each directory from the rule's root down to
+// path. One that cannot be read is an error.
+func detectInDirWith(rule *walkRule, path string) (DetectResult, error) {
+	if err := rule.enterDirsTo(filepath.Join(path, ".gitignore")); err != nil {
+		return DetectResult{}, err
+	}
+
 	result := map[string]interface{}{
 		"stack":            "unknown",
 		"language":         "unknown",
@@ -156,7 +184,7 @@ func detectInDir(path string) DetectResult {
 	}
 
 	for _, m := range markers {
-		if fileExists(filepath.Join(path, m.marker)) {
+		if markerExists(rule, filepath.Join(path, m.marker)) {
 			result["stack"] = m.stack
 			result["language"] = m.lang
 			break
@@ -164,7 +192,7 @@ func detectInDir(path string) DetectResult {
 	}
 
 	// Refine TypeScript detection
-	if result["stack"] == "node" && fileExists(filepath.Join(path, "tsconfig.json")) {
+	if result["stack"] == "node" && markerExists(rule, filepath.Join(path, "tsconfig.json")) {
 		result["language"] = "typescript"
 	}
 
@@ -183,7 +211,7 @@ func detectInDir(path string) DetectResult {
 	}
 
 	for _, m := range pmMarkers {
-		if fileExists(filepath.Join(path, m.marker)) {
+		if markerExists(rule, filepath.Join(path, m.marker)) {
 			result["package_manager"] = m.pm
 			break
 		}
@@ -202,7 +230,7 @@ func detectInDir(path string) DetectResult {
 	}
 
 	for _, m := range frameworkMarkers {
-		if fileExists(filepath.Join(path, m.marker)) {
+		if markerExists(rule, filepath.Join(path, m.marker)) {
 			result["framework"] = m.framework
 			break
 		}
@@ -211,7 +239,7 @@ func detectInDir(path string) DetectResult {
 	// Detect tests
 	testDirs := []string{"tests", "test", "__tests__", "spec", "e2e"}
 	for _, testDir := range testDirs {
-		if dirExists(filepath.Join(path, testDir)) {
+		if dirExists(filepath.Join(path, testDir)) && !detectIgnores(rule, filepath.Join(path, testDir)) {
 			result["has_tests"] = true
 			break
 		}
@@ -220,14 +248,14 @@ func detectInDir(path string) DetectResult {
 	// Check for pytest
 	if result["stack"] == "python" {
 		pyproject := filepath.Join(path, "pyproject.toml")
-		if fileExists(pyproject) {
+		if markerExists(rule, pyproject) {
 			content, _ := os.ReadFile(pyproject)
 			if containsString(string(content), "pytest") {
 				result["pytest_available"] = true
 			}
 		}
 		requirements := filepath.Join(path, "requirements.txt")
-		if fileExists(requirements) {
+		if markerExists(rule, requirements) {
 			content, _ := os.ReadFile(requirements)
 			if containsString(string(content), "pytest") {
 				result["pytest_available"] = true
@@ -246,7 +274,7 @@ func detectInDir(path string) DetectResult {
 			"Check the directory holds a project marker such as package.json, go.mod or pyproject.toml",
 			"Run `llm-data tree --path <dir>` to see the directory layout",
 		),
-	}
+	}, nil
 }
 
 func printDetectText(w io.Writer, data interface{}) {
@@ -302,4 +330,17 @@ func containsSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// markerExists reports whether file path is there and rule keeps it. A marker
+// is looked up by name, not walked to, so unlike skipFile a dotfile is kept
+// unless a .gitignore ignores it.
+func markerExists(rule *walkRule, path string) bool {
+	return fileExists(path) && !detectIgnores(rule, path)
+}
+
+// detectIgnores reports whether a .gitignore rule reads ignores path. It is
+// false under --no-gitignore, where rule has no ignorer.
+func detectIgnores(rule *walkRule, path string) bool {
+	return rule.ignorer != nil && rule.ignorer.IsIgnored(path)
 }
