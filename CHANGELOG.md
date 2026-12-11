@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`highest` refuses `--path` with `--paths`, and the MCP `highest` tool never sends both.** `highest` accepted `--path` and `--paths` together and silently ignored `--path`: the search ran on the `--paths` directories alone, and `llm-data highest --path /nonexistent --paths .` exited 0 without saying the refused path was refused. Both flags given together is now a usage error (exit 2) naming both flags, in TOON, `--json` and `--plain` alike; the check tests whether each flag was passed, not its value, because `--path` defaults to `.`. The MCP server's `highest` handler sent both flags and relied on the CLI ignoring `--path`; it now sends only `--paths` when the `paths` array holds a string entry, and `--path` otherwise, so a `paths` array with no string entries still searches the single `path` as before and a caller passing both gets the same `paths`-takes-precedence answer it did before. The `path` and `paths` schema descriptions say `paths` takes precedence and that `path` is not sent when it does. (epic 39)
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
