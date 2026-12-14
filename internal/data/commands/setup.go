@@ -358,16 +358,29 @@ Examples:
 			} else {
 				res, err = runSetup(path, targets.names, dryRun)
 			}
-			if err != nil && len(res.Files) == 0 {
-				return err
-			}
-			if printErr := output.New(jsonOut, minOut, cmd.OutOrStdout()).Print(res, printSetupText); printErr != nil {
-				if err != nil {
-					return errors.Join(err, printErr)
+			if err != nil {
+				if len(res.Files) == 0 {
+					return err
 				}
-				return printErr
+				// Root owns the one error write. Returning the apply failure with
+				// the result as fields keeps every file outcome without printing
+				// a SetupResult here and a second error document in root.run.
+				fields := map[string]any{
+					"dir": res.Dir, "targets": res.Targets,
+					"changed": res.Changed, "files": res.Files,
+				}
+				if res.Hook != "" {
+					fields["hook"] = res.Hook
+				}
+				if res.Uninstall {
+					fields["uninstall"] = true
+				}
+				if res.DryRun {
+					fields["dry_run"] = true
+				}
+				return &dataError{msg: err.Error(), fields: fields}
 			}
-			return err
+			return output.New(jsonOut, minOut, cmd.OutOrStdout()).Print(res, printSetupText)
 		},
 	}
 	cmd.Flags().StringVar(&path, "path", ".", "Project directory")
