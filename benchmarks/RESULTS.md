@@ -6,7 +6,7 @@ Measured with `llm-data` version `2.2.0`. To reproduce, check out each repositor
 
 Repositories:
 
-- llm-data-axi: at commit 8f39a8c2145b6ce9a5260d622db9578449e91f79
+- llm-data-axi: at commit 9175be261f4e11b312ea4c35d4ad6aae8fcbf8be
 - spf13/cobra@v1.8.0: not a git checkout
 
 Commands:
@@ -20,16 +20,16 @@ Commands:
 
 | Repo | Command | JSON bytes | JSON tokens | TOON bytes | TOON tokens | Saved |
 |---|---|---:|---:|---:|---:|---:|
-| llm-data-axi | `tree` | 34949 | 8737 | 14701 | 3675 | 57.9% |
+| llm-data-axi | `tree` | 35373 | 8843 | 14895 | 3723 | 57.9% |
 | llm-data-axi | `stats` | 1089 | 272 | 298 | 74 | 72.6% |
 | llm-data-axi | `detect` | 136 | 34 | 97 | 24 | 28.7% |
 | llm-data-axi | `discover-tests` | 223 | 55 | 166 | 41 | 25.6% |
-| llm-data-axi | `grep` | 239203 | 59800 | 154020 | 38505 | 35.6% |
-| llm-data-axi | `multigrep` | 22940 | 5735 | 17885 | 4471 | 22.0% |
+| llm-data-axi | `grep` | 252560 | 63140 | 162988 | 40747 | 35.5% |
+| llm-data-axi | `multigrep` | 23131 | 5782 | 18043 | 4510 | 22.0% |
 | spf13/cobra@v1.8.0 | `tree` | 7824 | 1956 | 4129 | 1032 | 47.2% |
 | spf13/cobra@v1.8.0 | `stats` | 685 | 171 | 218 | 54 | 68.2% |
 | spf13/cobra@v1.8.0 | `detect` | 137 | 34 | 98 | 24 | 28.5% |
 | spf13/cobra@v1.8.0 | `discover-tests` | 442 | 110 | 351 | 87 | 20.6% |
 | spf13/cobra@v1.8.0 | `grep` | 78819 | 19704 | 45614 | 11403 | 42.1% |
 | spf13/cobra@v1.8.0 | `multigrep` | 9029 | 2257 | 6077 | 1519 | 32.7% |
-| **total** |  | 395476 | 98869 | 243654 | 60913 | 38.4% |
+| **total** |  | 409448 | 102362 | 252974 | 63243 | 38.2% |
