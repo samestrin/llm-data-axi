@@ -369,16 +369,14 @@ Examples:
 					"dir": res.Dir, "targets": res.Targets,
 					"changed": res.Changed, "files": res.Files,
 				}
-				if res.Hook != "" {
-					fields["hook"] = res.Hook
-				}
 				if res.Uninstall {
 					fields["uninstall"] = true
 				}
-				if res.DryRun {
-					fields["dry_run"] = true
+				outcomes := make([]string, len(res.Files))
+				for i, file := range res.Files {
+					outcomes[i] = setupFileOutcome(file)
 				}
-				return &dataError{msg: err.Error(), fields: fields}
+				return &dataError{msg: err.Error() + ": " + strings.Join(outcomes, "; "), fields: fields}
 			}
 			return output.New(jsonOut, minOut, cmd.OutOrStdout()).Print(res, printSetupText)
 		},
@@ -1221,15 +1219,21 @@ func (o jsonObject) encode() json.RawMessage {
 	return b.Bytes()
 }
 
+// setupFileOutcome is shared by successful plain output and apply-failure
+// messages so text output reports the same per-file outcomes as the data.
+func setupFileOutcome(f SetupFile) string {
+	outcome := strings.ReplaceAll(f.Status, "_", " ") + " " + f.Path
+	if f.Reason != "" {
+		outcome += ": " + f.Reason
+	}
+	return outcome
+}
+
 func printSetupText(w io.Writer, data interface{}) {
 	r := data.(SetupResult)
 	failed := false
 	for _, f := range r.Files {
-		fmt.Fprintf(w, "%s %s", strings.ReplaceAll(f.Status, "_", " "), f.Path)
-		if f.Reason != "" {
-			fmt.Fprintf(w, ": %s", f.Reason)
-		}
-		fmt.Fprintln(w)
+		fmt.Fprintln(w, setupFileOutcome(f))
 		failed = failed || f.Status == "failed" || f.Status == "not_attempted"
 	}
 	if r.Hook != "" {
