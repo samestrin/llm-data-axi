@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	toon "github.com/toon-format/toon-go"
 )
 
 // runRootBoth drives a fresh command tree with stdout and stderr captured
@@ -160,6 +164,129 @@ func TestRootUnknownCommandStillFails(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "unknown command") {
 			t.Errorf("%v: want an unknown command error, got %v", args, err)
 		}
+	}
+}
+
+// Defends the release-gate failure path through root, not newSetupCmd alone:
+// an uninstall apply failure must be one error document carrying every file
+// outcome, while a successful uninstall remains one ordinary SetupResult.
+func TestRootSetupUninstallApplyFailureEmitsOneDocument(t *testing.T) {
+	for _, format := range []string{"json", "toon"} {
+		flag := "--json"
+		if format == "toon" {
+			flag = "--axi"
+		}
+		t.Run(format+" failure", func(t *testing.T) {
+			project, _ := setupEnv(t)
+			code, stdout, stderr := runCLI(t, "setup", "--path", project, flag)
+			if code != 0 || stderr != "" {
+				t.Fatalf("setup: exit %d, stderr %q:\n%s", code, stderr, stdout)
+			}
+			oldRemove := setupRemove
+			t.Cleanup(func() { setupRemove = oldRemove })
+			setupRemove = func(path string) error {
+				if path == skillPath(project) {
+					return fmt.Errorf("forced delete failure")
+				}
+				return os.Remove(path)
+			}
+
+			code, stdout, stderr = runCLI(t, "setup", "--path", project, "--uninstall", flag)
+			if code != 1 || stderr != "" {
+				t.Fatalf("failed uninstall: exit %d, stderr %q, want exit 1 and empty stderr:\n%s", code, stderr, stdout)
+			}
+			var got struct {
+				Error   bool   `json:"error"`
+				Message string `json:"message"`
+				SetupResult
+			}
+			decodeRootDocument(t, format, stdout, &got)
+			if !got.Error || !strings.Contains(got.Message, "forced delete failure") {
+				t.Errorf("one error document must name the apply failure: %+v\n%s", got, stdout)
+			}
+			status := make(map[string]string, len(got.Files))
+			for _, file := range got.Files {
+				status[file.Path] = file.Status
+			}
+			settingsRel := filepath.Join(".claude", "settings.json")
+			skillRel := filepath.Join(".claude", "skills", "llm-data", "SKILL.md")
+			if status[settingsRel] != "removed" || status[skillRel] != "failed" {
+				t.Errorf("file outcomes = %+v, want settings removed and skill failed", got.Files)
+			}
+			if !got.Changed || !got.Uninstall {
+				t.Errorf("error document lost uninstall result metadata: %+v", got.SetupResult)
+			}
+		})
+
+		t.Run(format+" success control", func(t *testing.T) {
+			project, _ := setupEnv(t)
+			if code, stdout, _ := runCLI(t, "setup", "--path", project, flag); code != 0 {
+				t.Fatalf("setup: exit %d:\n%s", code, stdout)
+			}
+			code, stdout, stderr := runCLI(t, "setup", "--path", project, "--uninstall", flag)
+			if code != 0 || stderr != "" {
+				t.Fatalf("uninstall: exit %d, stderr %q:\n%s", code, stderr, stdout)
+			}
+			var got SetupResult
+			decodeRootDocument(t, format, stdout, &got)
+			if !got.Changed || !got.Uninstall || len(got.Files) == 0 {
+				t.Errorf("successful SetupResult was not preserved: %+v\n%s", got, stdout)
+			}
+		})
+	}
+
+	project, _ := setupEnv(t)
+	if code, stdout, _ := runCLI(t, "setup", "--path", project); code != 0 {
+		t.Fatalf("setup: exit %d:\n%s", code, stdout)
+	}
+	oldRemove := setupRemove
+	t.Cleanup(func() { setupRemove = oldRemove })
+	setupRemove = func(path string) error {
+		if path == skillPath(project) {
+			return fmt.Errorf("forced delete failure")
+		}
+		return os.Remove(path)
+	}
+	code, stdout, stderr := runCLI(t, "setup", "--path", project, "--uninstall", "--plain")
+	if code != 1 || stderr != "" || strings.Count(stdout, "Error:") != 1 || strings.Contains(stdout, "uninstall failed in") {
+		t.Errorf("plain apply failure must emit one error, not outcomes followed by another error: exit %d, stderr %q:\n%s", code, stderr, stdout)
+	}
+	for _, outcome := range []string{
+		"removed " + filepath.Join(".claude", "settings.json"),
+		"failed " + filepath.Join(".claude", "skills", "llm-data", "SKILL.md"),
+		"not attempted " + filepath.Join(".claude", "skills", "llm-data"),
+	} {
+		if count := strings.Count(stdout, outcome); count != 1 {
+			t.Errorf("plain output must report %q exactly once, got %d:\n%s", outcome, count, stdout)
+		}
+	}
+}
+
+// decodeRootDocument requires exactly one complete structured document and
+// decodes it into out. json.Unmarshal alone accepts a valid first value only
+// in decoder-based checks; TOON's decoder is given the whole stream.
+func decodeRootDocument(t *testing.T, format, stdout string, out any) {
+	t.Helper()
+	raw := []byte(stdout)
+	if format == "toon" {
+		decoded, err := toon.DecodeString(stdout)
+		if err != nil {
+			t.Fatalf("stdout is not one TOON document: %v\n%s", err, stdout)
+		}
+		raw, err = json.Marshal(decoded)
+		if err != nil {
+			t.Fatalf("TOON projection: %v", err)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(out); err != nil {
+		t.Fatalf("stdout is not a %s document: %v\n%s", format, err, stdout)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		t.Fatalf("stdout contains a second %s document: %#v\n%s", format, extra, stdout)
+	} else if !errors.Is(err, io.EOF) {
+		t.Fatalf("stdout has trailing data after its one %s document: %v\n%s", format, err, stdout)
 	}
 }
 

@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,6 +95,26 @@ func runSetupCmd(t *testing.T, args ...string) (string, error) {
 	cmd.SetArgs(args)
 	err := cmd.Execute()
 	return out.String(), err
+}
+
+// setupErrorResult recovers the result fields carried by an apply failure.
+// Root prints these fields in its single error document; direct command tests
+// inspect the same payload without intercepting that write.
+func setupErrorResult(t *testing.T, err error) SetupResult {
+	t.Helper()
+	var fields output.FieldsError
+	if !errors.As(err, &fields) {
+		t.Fatalf("apply error carries no SetupResult fields: %v", err)
+	}
+	raw, marshalErr := json.Marshal(fields.ErrorFields())
+	if marshalErr != nil {
+		t.Fatalf("marshal apply error fields: %v", marshalErr)
+	}
+	var res SetupResult
+	if unmarshalErr := json.Unmarshal(raw, &res); unmarshalErr != nil {
+		t.Fatalf("decode apply error fields: %v\n%s", unmarshalErr, raw)
+	}
+	return res
 }
 
 func readFile(t *testing.T, path string) []byte {
@@ -1586,14 +1607,11 @@ func TestSetupUninstallFirstApplyFailureChangedFalse(t *testing.T) {
 		return os.Remove(path)
 	}
 
-	out, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
+	_, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
 	if err == nil || !strings.Contains(err.Error(), "forced first delete failure") {
 		t.Fatalf("uninstall first delete failure: err = %v", err)
 	}
-	var res SetupResult
-	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
-		t.Fatalf("failed uninstall did not report its JSON result: %v\n%s", jsonErr, out)
-	}
+	res := setupErrorResult(t, err)
 	if res.Changed {
 		t.Errorf("first removal failed but changed=true: %+v", res.Files)
 	}
@@ -1627,17 +1645,14 @@ func TestSetupUninstallApplyFailureReportsEveryOutcome(t *testing.T) {
 		return os.Remove(path)
 	}
 
-	out, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
+	_, err := runSetupCmd(t, "--path", project, "--uninstall", "--json")
 	if err == nil || !strings.Contains(err.Error(), "forced delete failure") {
 		t.Fatalf("uninstall delete failure: err = %v", err)
 	}
 	if got := output.ExitCodeFor(err); got != 1 {
 		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
 	}
-	var res SetupResult
-	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
-		t.Fatalf("failed uninstall did not report its JSON result: %v\n%s", jsonErr, out)
-	}
+	res := setupErrorResult(t, err)
 	if !res.Changed {
 		t.Errorf("settings was removed before the skill failure but changed=false: %+v", res.Files)
 	}
@@ -1685,17 +1700,14 @@ func TestSetupUninstallApplyWriteFailureReportsEveryOutcome(t *testing.T) {
 		return os.WriteFile(path, data, perm)
 	}
 
-	out, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall", "--json")
+	_, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall", "--json")
 	if err == nil || !strings.Contains(err.Error(), "forced write failure") {
-		t.Fatalf("uninstall write failure: err = %v\n%s", err, out)
+		t.Fatalf("uninstall write failure: err = %v", err)
 	}
 	if got := output.ExitCodeFor(err); got != 1 {
 		t.Errorf("ExitCodeFor = %d, want 1: %v", got, err)
 	}
-	var res SetupResult
-	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
-		t.Fatalf("failed uninstall did not report pure JSON: %v\n%s", jsonErr, out)
-	}
+	res := setupErrorResult(t, err)
 	status := make(map[string]string, len(res.Files))
 	for _, f := range res.Files {
 		status[f.Path] = f.Status
