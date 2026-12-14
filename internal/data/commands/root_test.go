@@ -262,6 +262,53 @@ func TestRootSetupUninstallApplyFailureEmitsOneDocument(t *testing.T) {
 	}
 }
 
+// Defends EST-12171 for --json --min: the issue asks for one document under
+// --min too, where the error document's keys are err and msg, and the
+// per-file outcomes must survive the minimal form.
+func TestRootSetupUninstallApplyFailureEmitsOneMinDocument(t *testing.T) {
+	project, _ := setupEnv(t)
+	if code, stdout, _ := runCLI(t, "setup", "--path", project, "--json"); code != 0 {
+		t.Fatalf("setup: exit %d:\n%s", code, stdout)
+	}
+	oldRemove := setupRemove
+	t.Cleanup(func() { setupRemove = oldRemove })
+	setupRemove = func(path string) error {
+		if path == skillPath(project) {
+			return fmt.Errorf("forced delete failure")
+		}
+		return os.Remove(path)
+	}
+
+	code, stdout, stderr := runCLI(t, "setup", "--path", project, "--uninstall", "--json", "--min")
+	if code != 1 || stderr != "" {
+		t.Fatalf("failed uninstall: exit %d, stderr %q, want exit 1 and empty stderr:\n%s", code, stderr, stdout)
+	}
+	if lines := strings.Count(strings.TrimSpace(stdout), "\n"); lines != 0 {
+		t.Errorf("--min must print one line, got %d extra:\n%s", lines, stdout)
+	}
+	var got struct {
+		Err bool   `json:"err"`
+		Msg string `json:"msg"`
+		SetupResult
+	}
+	decodeRootDocument(t, "json", stdout, &got)
+	if !got.Err || !strings.Contains(got.Msg, "forced delete failure") {
+		t.Errorf("one --min error document must name the apply failure: %+v\n%s", got, stdout)
+	}
+	status := make(map[string]string, len(got.Files))
+	for _, file := range got.Files {
+		status[file.Path] = file.Status
+	}
+	settingsRel := filepath.Join(".claude", "settings.json")
+	skillRel := filepath.Join(".claude", "skills", "llm-data", "SKILL.md")
+	if status[settingsRel] != "removed" || status[skillRel] != "failed" || status[".claude"] != "not_attempted" {
+		t.Errorf("file outcomes = %+v, want settings removed, skill failed and .claude not_attempted", got.Files)
+	}
+	if !got.Changed || !got.Uninstall {
+		t.Errorf("--min error document lost uninstall result metadata: %+v", got.SetupResult)
+	}
+}
+
 // decodeRootDocument requires exactly one complete structured document and
 // decodes it into out. json.Unmarshal alone accepts a valid first value only
 // in decoder-based checks; TOON's decoder is given the whole stream.
