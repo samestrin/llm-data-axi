@@ -241,10 +241,24 @@ func TestRootSetupUninstallApplyFailureEmitsOneDocument(t *testing.T) {
 	}
 	oldRemove := setupRemove
 	t.Cleanup(func() { setupRemove = oldRemove })
-	setupRemove = func(path string) error { return fmt.Errorf("forced delete failure") }
+	setupRemove = func(path string) error {
+		if path == skillPath(project) {
+			return fmt.Errorf("forced delete failure")
+		}
+		return os.Remove(path)
+	}
 	code, stdout, stderr := runCLI(t, "setup", "--path", project, "--uninstall", "--plain")
 	if code != 1 || stderr != "" || strings.Count(stdout, "Error:") != 1 || strings.Contains(stdout, "uninstall failed in") {
 		t.Errorf("plain apply failure must emit one error, not outcomes followed by another error: exit %d, stderr %q:\n%s", code, stderr, stdout)
+	}
+	for _, outcome := range []string{
+		"removed " + filepath.Join(".claude", "settings.json"),
+		"failed " + filepath.Join(".claude", "skills", "llm-data", "SKILL.md"),
+		"not attempted " + filepath.Join(".claude", "skills", "llm-data"),
+	} {
+		if count := strings.Count(stdout, outcome); count != 1 {
+			t.Errorf("plain output must report %q exactly once, got %d:\n%s", outcome, count, stdout)
+		}
 	}
 }
 
