@@ -565,10 +565,17 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 }
 
 func exactMathCall(name string, arguments []ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {
-	if name != "abs" && name != "pow" {
-		return nil, false, nil
-	}
-	if (name == "abs" && len(arguments) != 1) || (name == "pow" && len(arguments) != 2) {
+	switch name {
+	case "abs", "round", "floor", "ceil", "sqrt":
+		if len(arguments) != 1 {
+			return nil, false, nil
+		}
+	case "pow":
+		if len(arguments) != 2 {
+			return nil, false, nil
+		}
+	case "min", "max":
+	default:
 		return nil, false, nil
 	}
 	values := make([]*big.Rat, len(arguments))
@@ -579,10 +586,80 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 		}
 		values[i] = value
 	}
-	if name == "abs" {
+	switch name {
+	case "abs":
 		return values[0].Abs(values[0]), true, nil
+	case "pow":
+		return exactMathPower(values[0], values[1])
+	case "round":
+		return exactMathRound(values[0]), true, nil
+	case "floor":
+		return exactMathFloor(values[0]), true, nil
+	case "ceil":
+		return exactMathCeil(values[0]), true, nil
+	case "sqrt":
+		return exactMathSqrt(values[0])
+	case "min", "max":
+		if len(values) == 0 {
+			return big.NewRat(0, 1), true, nil
+		}
+		result := values[0]
+		for _, value := range values[1:] {
+			comparison := value.Cmp(result)
+			if (name == "min" && comparison < 0) || (name == "max" && comparison > 0) {
+				result = value
+			}
+		}
+		return result, true, nil
 	}
-	return exactMathPower(values[0], values[1])
+	return nil, false, nil
+}
+
+func exactMathFloor(value *big.Rat) *big.Rat {
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(value.Num(), value.Denom(), remainder)
+	if remainder.Sign() < 0 {
+		integer.Sub(integer, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+func exactMathCeil(value *big.Rat) *big.Rat {
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(value.Num(), value.Denom(), remainder)
+	if remainder.Sign() > 0 {
+		integer.Add(integer, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+// exactMathRound applies math.Round's half-away-from-zero rule without a
+// float64 conversion of the operand.
+func exactMathRound(value *big.Rat) *big.Rat {
+	absolute := new(big.Rat).Abs(value)
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(absolute.Num(), absolute.Denom(), remainder)
+	if new(big.Int).Lsh(remainder, 1).Cmp(absolute.Denom()) >= 0 {
+		integer.Add(integer, big.NewInt(1))
+	}
+	if value.Sign() < 0 {
+		integer.Neg(integer)
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+// exactMathSqrt knows perfect squares, including rational ones. Any other root
+// remains unknown and is handled by the large-sum guard or ordinary evaluation.
+func exactMathSqrt(value *big.Rat) (*big.Rat, bool, error) {
+	if value.Sign() < 0 {
+		return nil, false, nil
+	}
+	numerator, denominator := new(big.Int).Sqrt(value.Num()), new(big.Int).Sqrt(value.Denom())
+	if new(big.Int).Mul(numerator, numerator).Cmp(value.Num()) != 0 ||
+		new(big.Int).Mul(denominator, denominator).Cmp(value.Denom()) != 0 {
+		return nil, false, nil
+	}
+	return new(big.Rat).SetFrac(numerator, denominator), true, nil
 }
 
 // exactMathPower computes only a bounded integer exponent. Anything else stays
