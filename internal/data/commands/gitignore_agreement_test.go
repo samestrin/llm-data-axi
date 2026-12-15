@@ -534,6 +534,63 @@ func TestGitignoreContentsGlobsStillAllowNegations(t *testing.T) {
 	}
 }
 
+// Defends Git's ** semantics in a contents glob: a leading ** matches zero or
+// more directories, so **/build/* covers both build/x.js and a/build/x.js. The
+// negation fixture also pins the root-only scope of !X/keep.txt: a/X/keep.txt
+// must stay ignored rather than inheriting the root negation.
+func TestGitignoreLeadingDoubleStarContentsGlobs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		patterns string
+		files    []string
+		visible  []string
+	}{
+		{name: "zero or more directories", patterns: "**/build/*\n", files: []string{"build/x.js", "a/build/y.js", "build/deep/z.js"}},
+		{name: "root-only negation", patterns: "**/X/*\n!X/keep.txt\n", files: []string{"X/keep.txt", "X/drop.txt", "a/X/keep.txt", "a/X/drop.txt"}, visible: []string{"X/keep.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDir(t)
+			if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(tc.patterns), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.files {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			ignored := gitIgnoredPaths(t, root, tc.files...)
+			for _, name := range tc.files {
+				wantIgnored := !slices.Contains(tc.visible, name)
+				if ignored[filepath.FromSlash(name)] != wantIgnored {
+					t.Errorf("Git oracle: %s ignored=%v, want %v (ignored set %v)", name, ignored[filepath.FromSlash(name)], wantIgnored, ignored)
+				}
+			}
+
+			t.Chdir(root)
+			var got struct {
+				Matches []struct {
+					File string `json:"file"`
+				} `json:"matches"`
+			}
+			runJSON(t, &got, "grep", "needle", ".")
+			files := make([]string, len(got.Matches))
+			for i, match := range got.Matches {
+				files[i] = match.File
+			}
+			if !slices.Equal(sorted(files), sorted(tc.visible)) {
+				t.Errorf("grep files = %v, want Git's visible set %v", files, tc.visible)
+			}
+		})
+	}
+}
+
 // Defends the owner's warning decision for an explicitly named ignored root.
 // The ignore rule still wins and the result stays empty, but every command that
 // applies it says on stderr why the named path produced no content and how to

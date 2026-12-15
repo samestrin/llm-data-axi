@@ -779,6 +779,10 @@ func TestMathFloatPathUsesExactIntegerSubexpressions(t *testing.T) {
 // errors instead of a printed answer that did not come from the caller's input.
 func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 	for _, expression := range []string{
+		"2251799813685248 + 0.25",
+		"2251799813685248.25 + 0",
+		"abs(4503599627370496) + 0.5",
+		"pow(2,52) + 0.5",
 		"2**53 + 0.5",
 		"4503599627370496 + 0.5",
 		"0.5 + 4503599627370496",
