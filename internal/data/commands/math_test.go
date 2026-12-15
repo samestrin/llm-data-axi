@@ -783,6 +783,9 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 		"2251799813685248.25 + 0",
 		"abs(4503599627370496) + 0.5",
 		"pow(2,52) + 0.5",
+		"pow(2,-2) + 2**51",
+		"pow(2,0.5) + 2**51",
+		"pow(0,-1) + 2**51",
 		"2**53 + 0.5",
 		"4503599627370496 + 0.5",
 		"0.5 + 4503599627370496",
@@ -806,6 +809,13 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 			}
 		})
 	}
+
+	// The bounded-exponent branch returns unknown, leaving the existing
+	// non-finite result guard to refuse this overflow. It must never print a result.
+	code, stdout, stderr := runCLI(t, "math", "pow(2,40000) + 0.5", "--plain")
+	if code != 1 || !strings.Contains(stdout, "+Inf") || strings.Contains(stdout, "RESULT:") || stderr != "" {
+		t.Errorf("out-of-range pow: exit %d stdout=%q stderr=%q, want the non-finite refusal", code, stdout, stderr)
+	}
 }
 
 // Known-good controls for the large-decimal guard: 2^51 still has room for a
@@ -816,6 +826,17 @@ func TestMathExactLargeDecimalControlsStillSucceed(t *testing.T) {
 	for _, tc := range []struct{ expression, want string }{
 		{"2**51 + 0.5", "2251799813685248.5"},
 		{"pow(2,51) + 0.5", "2251799813685248.5"},
+		{"sqrt(4) + 2**51", "2251799813685250"},
+		{"2**51 + sqrt(9)", "2251799813685251"},
+		{"max(3,7) + 2**51", "2251799813685255"},
+		{"min(3,7) + 2**51", "2251799813685251"},
+		{"round(1.5) + 2**51", "2251799813685250"},
+		{"floor(1.5) + 2**51", "2251799813685249"},
+		{"ceil(1.5) + 2**51", "2251799813685250"},
+		{"pow(2,51) + sqrt(4)", "2251799813685250"},
+		{"sqrt(4) + 2**52", "4503599627370498"},
+		{"pow(2,0) + 2**52", "4503599627370497"},
+		{"pow(2,-1) + 2**51", "2251799813685248.5"},
 		{"4503599627370496 * 0.5", "2251799813685248"},
 		{"4503599627370496 - 0.5", "4503599627370495.5"},
 		{"(-4503599627370496) + 0.5", "-4503599627370495.5"},
