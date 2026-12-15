@@ -93,6 +93,7 @@ func runDiscoverTests(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	warnIgnoredRoot(cmd, rule.ignorer, path)
 	// The lookups by name pass over an entry the .gitignore files ignore,
 	// but not a dotfile: .mocharc.js is a marker, not a hidden file.
 	ignored := func(p string) bool { return rule.ignorer != nil && rule.ignorer.IsIgnored(p) }

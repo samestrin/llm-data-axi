@@ -168,6 +168,7 @@ func runHighest(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		warnIgnoredRoot(cmd, rule.ignorer, searchPath)
 
 		// Read directory entries
 		entries, err := os.ReadDir(searchPath)

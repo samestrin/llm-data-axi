@@ -3,6 +3,7 @@ package gitignore
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -192,14 +193,57 @@ func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
 
 	lineNumber := 0
 	ignored := false
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
 		_, pattern := ignorer.MatchesPathHow(candidate)
+		if pattern != nil {
+			line := strings.TrimSpace(pattern.Line)
+			// X/* ignores X's immediate children, not X itself. The library
+			// reaches X through the synthetic X/ spelling with an empty *.
+			if isDir && i == 1 && strings.HasSuffix(line, "/*") {
+				continue
+			}
+			// X/** ignores everything below X, not X itself. Check the
+			// prefix so a child such as X/sub stays ignored, including for a
+			// leading **/ pattern whose owner can occur at any depth.
+			if isDir && strings.HasSuffix(line, "/**") && contentsOwnerMatch(strings.TrimSuffix(line, "/**"), filepath.ToSlash(relPath)) {
+				continue
+			}
+			// The library lets X/* match deeper descendants such as X/sub/a.
+			// Git's single star does not cross the slash; the ancestor walk
+			// handles X/sub, and a negation can re-include it and its files.
+			if !isDir && strings.HasSuffix(line, "/*") && !ignoreGlobMatch(line, filepath.ToSlash(relPath)) {
+				continue
+			}
+		}
 		if pattern != nil && pattern.LineNo >= lineNumber {
 			lineNumber = pattern.LineNo
 			ignored = !l.negated[lineNumber]
 		}
 	}
 	return lineNumber > 0, ignored
+}
+
+func ignoreGlobMatch(pattern, relPath string) bool {
+	matched, err := path.Match(strings.TrimPrefix(pattern, "/"), relPath)
+	return err == nil && matched
+}
+
+// contentsOwnerMatch reports whether relPath is the directory whose contents a
+// trailing /** addresses. A leading **/ may consume any number of directories.
+func contentsOwnerMatch(prefix, relPath string) bool {
+	prefix = strings.TrimPrefix(prefix, "/")
+	if ignoreGlobMatch(prefix, relPath) {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(prefix, "**/"); ok {
+		parts := strings.Split(relPath, "/")
+		for i := 1; i < len(parts); i++ {
+			if ignoreGlobMatch(rest, strings.Join(parts[i:], "/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RootPath returns the repository root path of the parser.

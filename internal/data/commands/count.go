@@ -147,6 +147,7 @@ func runCount(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	warnIgnoredRoot(cmd, rule.ignorer, target)
 
 	switch mode {
 	case "checkboxes":

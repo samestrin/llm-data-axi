@@ -154,6 +154,7 @@ func runMultigrep(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	warnIgnoredRoot(cmd, rule.ignorer, path)
 
 	// Parse extensions
 	var extensions []string
@@ -484,7 +485,7 @@ func collectFiles(rule *walkRule, basePath string, extensions []string) (files, 
 // walkRule is the rule grep and catfiles apply to a directory walk, for the
 // commands that share it: unless --no-gitignore is given, a .git below the
 // root is not entered, and dotfiles and the files the repository's .gitignore
-// files ignore are left out. A path named outright is never filtered.
+// files ignore are left out. A file named outright is never filtered.
 type walkRule struct {
 	root    string
 	ignorer *gitignore.Parser
@@ -502,6 +503,14 @@ func newWalkRule(root string, isDir, noGitignore bool) (*walkRule, error) {
 		return nil, err
 	}
 	return &walkRule{root: root, ignorer: ignorer}, nil
+}
+
+// warnIgnoredRoot keeps the ignore rule on an explicitly named root, but makes
+// the resulting empty success visible outside the command's structured result.
+func warnIgnoredRoot(cmd *cobra.Command, ignorer *gitignore.Parser, root string) {
+	if ignorer != nil && ignorer.IsIgnored(root) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: path %q is git-ignored; use --no-gitignore to include it\n", showPaths(root).shown)
+	}
 }
 
 // skipDir reports whether a walk passes over directory path entirely.

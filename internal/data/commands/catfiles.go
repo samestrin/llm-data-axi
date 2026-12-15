@@ -129,6 +129,7 @@ func runCatfiles(cmd *cobra.Command, args []string) error {
 					return err
 				}
 			}
+			warnIgnoredRoot(cmd, ignorer, absPath)
 
 			err := filepath.Walk(absPath, func(path string, info os.FileInfo, err error) error {
 				if err != nil {

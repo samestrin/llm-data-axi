@@ -102,7 +102,7 @@ func fileSets(t *testing.T) (lists map[string][]string, counts map[string]int) {
 			FilesMatched []string `json:"files_matched"`
 		} `json:"results"`
 	}
-	runJSON(t, &multigrep, "multigrep", "--path", ".", "--keywords", "needle", "--max-per-keyword", "100")
+	runJSON(t, &multigrep, "multigrep", "--path", ".", "--keywords", "needle", "--max-per-keyword", "100", "--no-exclude")
 
 	var catfiles struct {
 		Files []struct {

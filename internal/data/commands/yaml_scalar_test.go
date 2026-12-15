@@ -248,6 +248,9 @@ func TestYAMLGetExplicitTags(t *testing.T) {
 		want     string
 	}{
 		{name: "string", spelling: "!!str 123", want: `"123"`},
+		{name: "null string", spelling: "!!str null", want: `"null"`},
+		{name: "tilde string", spelling: "!!str ~", want: `"~"`},
+		{name: "empty quoted string", spelling: `!!str ""`, want: `""`},
 		{name: "integer", spelling: `!!int "123"`, want: "123"},
 		{name: "plain integer", spelling: "!!int 123", want: "123"},
 		{name: "unsigned integer", spelling: `!!int "18446744073709551615"`, want: "18446744073709551615"},
@@ -670,17 +673,22 @@ func TestYAMLGetRejectsEmptyBoolAndFloatTags(t *testing.T) {
 func TestYAMLDryRunTOONKeepsOldNumberSpellings(t *testing.T) {
 	const large = "12345678901234567890123"
 	file := createTestYAML(t, t.TempDir(), "a: 1.0\nb: "+large+"\n")
-	for _, args := range [][]string{
-		{"yaml", "set", "--file", file, "a", "2", "--dry-run"},
-		{"yaml", "set", "--file", file, "b", "2", "--dry-run"},
-		{"yaml", "multiset", "--file", file, "a", "2", "b", "2", "--dry-run"},
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"yaml", "set", "--file", file, "a", "2", "--dry-run"}, want: []string{"1.0"}},
+		{args: []string{"yaml", "set", "--file", file, "b", "2", "--dry-run"}, want: []string{large}},
+		{args: []string{"yaml", "multiset", "--file", file, "a", "2", "b", "2", "--dry-run"}, want: []string{"1.0", large}},
 	} {
-		got := runYAMLScalarCommand(t, args...)
-		if !strings.Contains(got, "1.0") || !strings.Contains(got, large) {
-			t.Errorf("%v: TOON preview lost an old value's spelling: %q", args, got)
+		got := runYAMLScalarCommand(t, tc.args...)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: TOON preview lost old value %s: %q", tc.args, want, got)
+			}
 		}
 		if strings.Contains(got, "12345678901234568000000") {
-			t.Errorf("%v: TOON preview rounded the large old integer: %q", args, got)
+			t.Errorf("%v: TOON preview rounded the large old integer: %q", tc.args, got)
 		}
 	}
 }

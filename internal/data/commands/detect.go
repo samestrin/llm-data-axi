@@ -98,6 +98,7 @@ func runDetect(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	warnIgnoredRoot(cmd, rule.ignorer, path)
 
 	formatter := output.New(detectJSON, detectMinimal, cmd.OutOrStdout())
 

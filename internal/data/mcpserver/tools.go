@@ -80,6 +80,10 @@ func GetToolDefinitions() []ToolDefinition {
 							},
 							"files_only": {
 								"type": "boolean"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering"
 							}
 						},
 						"required": ["pattern", "paths"]
@@ -173,6 +177,10 @@ func GetToolDefinitions() []ToolDefinition {
 							"output_dir": {
 								"type": "string",
 								"description": "Write per-keyword results to directory"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering"
 							}
 						},
 						"required": ["keywords"]
@@ -220,6 +228,10 @@ func GetToolDefinitions() []ToolDefinition {
 							"pattern": {
 								"type": "string",
 								"description": "Glob pattern (for files mode)"
+							},
+							"no_gitignore": {
+								"type": "boolean",
+								"description": "Disable .gitignore filtering"
 							}
 						},
 						"required": ["mode", "path"]

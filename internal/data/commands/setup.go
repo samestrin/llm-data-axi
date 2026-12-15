@@ -333,7 +333,8 @@ Safe to run again: a second run changes no bytes and says so. Never prompts.
 With --uninstall, setup removes what it wrote for each --target: its
 SessionStart hooks (a settings file left empty is deleted), the Agent
 Skill and the OpenCode plugin when their content is still setup's, and
-directories left empty. Anything else is kept and reported as skipped
+directories only when this run emptied them. Anything else, including an
+already empty directory, is kept and reported as skipped
 with the reason: another tool's hooks, an edited skill, a plugin setup
 did not write, a directory that is not empty, and Codex's [features]
 hooks = true, which setup cannot tell was its own. --dry-run shows what
@@ -479,8 +480,10 @@ func runSetupUninstall(path string, targets []string, dryRun bool) (SetupResult,
 	for _, p := range plans {
 		file := SetupFile{Path: p.rel, Status: p.action, Reason: p.reason}
 		if applyErr != nil {
-			file.Status = "not_attempted"
-			file.Reason = applyErr.Error()
+			if p.action == "write" || p.action == "remove" {
+				file.Status = "not_attempted"
+				file.Reason = applyErr.Error()
+			}
 			res.Files = append(res.Files, file)
 			continue
 		}
@@ -560,9 +563,14 @@ func planCodexUninstall(dir string) ([]setupUninstallPlan, error) {
 		return nil, err
 	}
 	configPlan := setupUninstallPlan{rel: configRel, action: "unchanged"}
+	var decoded map[string]any
 	if config != nil {
-		configPlan.action = "skipped"
-		configPlan.reason = "features.hooks has unknown ownership; retained"
+		if _, err := toml.Decode(string(config), &decoded); err == nil {
+			if features, ok := decoded["features"].(map[string]any); ok && features["hooks"] == true {
+				configPlan.action = "skipped"
+				configPlan.reason = "features.hooks has unknown ownership; retained"
+			}
+		}
 	}
 	plans = append(plans, configPlan)
 	dirs, err := planUninstallDirs(dir, []string{".codex"}, plans)
@@ -707,7 +715,8 @@ func removeSessionStart(groups []json.RawMessage) (out []json.RawMessage, remove
 }
 
 // planUninstallDirs plans bottom-up, non-recursive cleanup. A directory is
-// removable only when every current entry is itself planned for removal.
+// removable only when every current entry is itself planned for removal and at
+// least one entry is removed: an already empty directory predates this run.
 func planUninstallDirs(dir string, rels []string, files []setupUninstallPlan) ([]setupUninstallPlan, error) {
 	removable := map[string]bool{}
 	for _, p := range files {
@@ -729,6 +738,10 @@ func planUninstallDirs(dir string, rels []string, files []setupUninstallPlan) ([
 			return nil, fmt.Errorf("read %s: %w", rel, err)
 		}
 		plan := setupUninstallPlan{rel: rel, action: "remove"}
+		if len(entries) == 0 {
+			plan.action = "skipped"
+			plan.reason = "already empty; nothing removed from it"
+		}
 		for _, entry := range entries {
 			if !removable[filepath.Join(rel, entry.Name())] {
 				plan.action = "skipped"

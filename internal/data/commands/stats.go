@@ -108,6 +108,7 @@ func runStats(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		warnIgnoredRoot(cmd, ignorer, path)
 	}
 
 	var totalFiles int
