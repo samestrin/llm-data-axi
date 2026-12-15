@@ -631,6 +631,60 @@ func TestYAMLApplyTagRejectsWrongShapes(t *testing.T) {
 // A tagged integer of any size keeps every digit, as an untagged one does,
 // spellings goccy already read as an exact integer (08, 1e3) still read,
 // and a value that is not an integer is refused.
+// Defends explicit tags against null and empty content becoming a successful
+// zero value: !!bool ~ and !!float "" must be refused, while an empty !!str is
+// the empty string rather than the four letters of a YAML null token.
+func TestYAMLGetRejectsEmptyBoolAndFloatTags(t *testing.T) {
+	for _, tc := range []struct {
+		tag      string
+		spelling string
+	}{
+		{"!!bool", "~"},
+		{"!!bool", "null"},
+		{"!!bool", `""`},
+		{"!!bool", ""},
+		{"!!float", "~"},
+		{"!!float", "null"},
+		{"!!float", `""`},
+		{"!!float", ""},
+	} {
+		t.Run(tc.tag+" "+tc.spelling, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.tag+" "+tc.spelling)
+			code, stdout, _ := runCLI(t, "yaml", "get", "--file", file, "value", "--json")
+			if code != 1 || !strings.Contains(stdout, "invalid "+tc.tag+" value") {
+				t.Errorf("exit %d stdout=%q, want an invalid %s refusal", code, stdout, tc.tag)
+			}
+		})
+	}
+
+	file := createTestYAML(t, t.TempDir(), "value: !!str")
+	got := runYAMLScalar(t, file, "--json")
+	if want := `{"key":"value","value":""}` + "\n"; got != want {
+		t.Errorf("empty !!str output = %q, want %q", got, want)
+	}
+}
+
+// Defends TOON dry-run previews against the generic AXI number projection:
+// old values must keep the same digits and decimal spelling as yaml get, for
+// both set and multiset, rather than rounding a large integer through float64.
+func TestYAMLDryRunTOONKeepsOldNumberSpellings(t *testing.T) {
+	const large = "12345678901234567890123"
+	file := createTestYAML(t, t.TempDir(), "a: 1.0\nb: "+large+"\n")
+	for _, args := range [][]string{
+		{"yaml", "set", "--file", file, "a", "2", "--dry-run"},
+		{"yaml", "set", "--file", file, "b", "2", "--dry-run"},
+		{"yaml", "multiset", "--file", file, "a", "2", "b", "2", "--dry-run"},
+	} {
+		got := runYAMLScalarCommand(t, args...)
+		if !strings.Contains(got, "1.0") || !strings.Contains(got, large) {
+			t.Errorf("%v: TOON preview lost an old value's spelling: %q", args, got)
+		}
+		if strings.Contains(got, "12345678901234568000000") {
+			t.Errorf("%v: TOON preview rounded the large old integer: %q", args, got)
+		}
+	}
+}
+
 func TestYAMLGetIntTagIsExactOrRefused(t *testing.T) {
 	for _, tc := range []struct {
 		spelling string

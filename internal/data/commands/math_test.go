@@ -773,6 +773,54 @@ func TestMathFloatPathUsesExactIntegerSubexpressions(t *testing.T) {
 	}
 }
 
+// Defends the owner's exact-answer rule near float64's integer boundary. At
+// these magnitudes adding a fraction can silently round it away, and a decimal
+// literal can be rounded by the parser before subtraction starts; both must be
+// errors instead of a printed answer that did not come from the caller's input.
+func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
+	for _, expression := range []string{
+		"2**53 + 0.5",
+		"4503599627370496 + 0.5",
+		"4503599627370496 - 0.5",
+		"0.5 + 4503599627370496",
+		"(-4503599627370496) + 0.5",
+		"9007199254740993.0 - 9007199254740992",
+	} {
+		t.Run(expression, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "math", expression, "--plain")
+			printed := strings.ReplaceAll(expression, "**", "^")
+			if code != 1 || !strings.Contains(stdout, printed) || !strings.Contains(stdout, "2^5") || strings.Contains(stdout, "RESULT:") {
+				t.Errorf("exit %d stdout=%q stderr=%q, want an exactness refusal naming the expression and limit", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Known-good controls for the large-decimal guard: 2^51 still has room for a
+// half, multiplication above that boundary can be exact, and ordinary decimal
+// arithmetic keeps its established behavior. JSON retains all result digits;
+// plain's established %.6g presentation is intentionally not the oracle here.
+func TestMathExactLargeDecimalControlsStillSucceed(t *testing.T) {
+	for _, tc := range []struct{ expression, want string }{
+		{"2**51 + 0.5", "2251799813685248.5"},
+		{"4503599627370496 * 0.5", "2251799813685248"},
+		{"0.1 + 0.2", "0.30000000000000004"},
+	} {
+		code, stdout, stderr := runCLI(t, "math", tc.expression, "--json")
+		var payload struct {
+			Result json.Number `json:"result"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payload); err != nil {
+			t.Fatalf("%s: invalid JSON: %v: %q", tc.expression, err, stdout)
+		}
+		if code != 0 || payload.Result.String() != tc.want || stderr != "" {
+			t.Errorf("%s: exit %d result=%q stderr=%q, want %q", tc.expression, code, payload.Result, stderr, tc.want)
+		}
+	}
+}
+
 // TestMathBigLiteralSyntaxErrorShowsTheCallersText defends the error a
 // caller reads when an expression holding a literal outside int64 does not
 // parse: the snippet and its caret must be the caller's own text, not the
