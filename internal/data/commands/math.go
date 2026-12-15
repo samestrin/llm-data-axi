@@ -612,26 +612,30 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 		return nil, false, nil
 	}
 	values := make([]*big.Rat, len(arguments))
+	allKnown := true
 	for i, argument := range arguments {
 		value, known, err := exactMathOperand(argument, expression, literals)
-		if err != nil || !known {
+		if err != nil || value == nil {
 			return nil, false, err
 		}
 		values[i] = value
+		allKnown = allKnown && known
 	}
 	switch name {
 	case "abs":
-		return values[0].Abs(values[0]), true, nil
+		return values[0].Abs(values[0]), allKnown, nil
 	case "pow":
-		return exactMathPower(values[0], values[1])
+		value, known, err := exactMathPower(values[0], values[1])
+		return value, allKnown && known, err
 	case "round":
-		return exactMathRound(values[0]), true, nil
+		return exactMathRound(values[0]), allKnown, nil
 	case "floor":
-		return exactMathFloor(values[0]), true, nil
+		return exactMathFloor(values[0]), allKnown, nil
 	case "ceil":
-		return exactMathCeil(values[0]), true, nil
+		return exactMathCeil(values[0]), allKnown, nil
 	case "sqrt":
-		return exactMathSqrt(values[0])
+		value, known, err := exactMathSqrt(values[0])
+		return value, allKnown && known, err
 	case "min", "max":
 		if len(values) == 0 {
 			return big.NewRat(0, 1), true, nil
@@ -643,7 +647,7 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 				result = value
 			}
 		}
-		return result, true, nil
+		return result, allKnown, nil
 	}
 	return nil, false, nil
 }
