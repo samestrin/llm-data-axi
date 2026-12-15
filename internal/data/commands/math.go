@@ -487,7 +487,7 @@ func checkLargeFloatSum(operator string, left, right ast.Node, expression string
 		return err
 	}
 	large := containsLargeFloat64(left) || containsLargeFloat64(right) ||
-		exactMathOperandIsLarge(leftValue, leftKnown) || exactMathOperandIsLarge(rightValue, rightKnown)
+		exactMathOperandIsLarge(leftValue) || exactMathOperandIsLarge(rightValue)
 	if !large {
 		return nil
 	}
@@ -506,9 +506,10 @@ func checkLargeFloatSum(operator string, left, right ast.Node, expression string
 	return fmt.Errorf("math: %s: addition or subtraction above 2^51 cannot be proven exact in float64", expression)
 }
 
-// exactMathOperand returns the exact value of an integer or float64 literal and
-// of simple arithmetic over those values. A helper whose result is not trivially
-// known is left to the conservative large-float guard.
+// exactMathOperand returns an operand's exact mathematical value when it can
+// be derived. known reports whether operation-by-operation float64 evaluation
+// is also proven to reach that value; an unknown operand retains its magnitude
+// so the large-sum guard cannot be bypassed by adding zero.
 func exactMathOperand(node ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {
 	if integer, exact, err := exactInteger(node, expression, literals); err != nil || exact {
 		if exact {
@@ -525,20 +526,20 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 		return value, true, nil
 	case *ast.UnaryNode:
 		value, known, err := exactMathOperand(n.Node, expression, literals)
-		if err != nil || !known {
+		if err != nil || value == nil {
 			return nil, false, err
 		}
 		if n.Operator == "-" {
 			value.Neg(value)
 		}
-		return value, true, nil
+		return value, known, nil
 	case *ast.BinaryNode:
 		left, leftKnown, err := exactMathOperand(n.Left, expression, literals)
-		if err != nil || !leftKnown {
+		if err != nil || left == nil {
 			return nil, false, err
 		}
 		right, rightKnown, err := exactMathOperand(n.Right, expression, literals)
-		if err != nil || !rightKnown {
+		if err != nil || right == nil {
 			return nil, false, err
 		}
 		value := new(big.Rat)
@@ -557,8 +558,8 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 		default:
 			return nil, false, nil
 		}
-		if !exactMathBinaryMatchesFloat64(n.Operator, left, right, value) {
-			return nil, false, nil
+		if !leftKnown || !rightKnown || !exactMathBinaryMatchesFloat64(n.Operator, left, right, value) {
+			return value, false, nil
 		}
 		return value, true, nil
 	case *ast.CallNode:
@@ -719,8 +720,8 @@ func exactMathPower(base, exponent *big.Rat) (*big.Rat, bool, error) {
 	return new(big.Rat).SetFrac(numerator, denominator), true, nil
 }
 
-func exactMathOperandIsLarge(value *big.Rat, known bool) bool {
-	return known && new(big.Rat).Abs(value).Cmp(big.NewRat(mathMaxExactFractionalSum, 1)) >= 0
+func exactMathOperandIsLarge(value *big.Rat) bool {
+	return value != nil && new(big.Rat).Abs(value).Cmp(big.NewRat(mathMaxExactFractionalSum, 1)) >= 0
 }
 
 func containsLargeFloat64(node ast.Node) bool {
