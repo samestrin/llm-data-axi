@@ -478,21 +478,6 @@ func checkFloatOperands(node ast.Node, expression string, literals map[string]*b
 // Above 2^51, an unknown float64 sub-expression is refused too: the command
 // cannot prove that evaluating it and then adding it preserves the answer.
 func checkLargeFloatSum(operator string, left, right ast.Node, expression string, literals map[string]*big.Int) error {
-	leftInteger, leftExact, err := exactInteger(left, expression, literals)
-	if err != nil {
-		return err
-	}
-	rightInteger, rightExact, err := exactInteger(right, expression, literals)
-	if err != nil {
-		return err
-	}
-	large := containsLargeFloat64(left) || containsLargeFloat64(right) ||
-		(leftExact && new(big.Int).Abs(leftInteger).Cmp(big.NewInt(mathMaxExactFractionalSum)) > 0) ||
-		(rightExact && new(big.Int).Abs(rightInteger).Cmp(big.NewInt(mathMaxExactFractionalSum)) > 0)
-	if !large {
-		return nil
-	}
-
 	leftValue, leftKnown, err := exactMathOperand(left, expression, literals)
 	if err != nil {
 		return err
@@ -500,6 +485,11 @@ func checkLargeFloatSum(operator string, left, right ast.Node, expression string
 	rightValue, rightKnown, err := exactMathOperand(right, expression, literals)
 	if err != nil {
 		return err
+	}
+	large := containsLargeFloat64(left) || containsLargeFloat64(right) ||
+		exactMathOperandIsLarge(leftValue, leftKnown) || exactMathOperandIsLarge(rightValue, rightKnown)
+	if !large {
+		return nil
 	}
 	if leftKnown && rightKnown {
 		result := new(big.Rat)
@@ -565,28 +555,68 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 			}
 		}
 	case *ast.CallNode:
-		if callee, ok := n.Callee.(*ast.IdentifierNode); ok && callee.Value == "abs" && len(n.Arguments) == 1 {
-			value, known, err := exactMathOperand(n.Arguments[0], expression, literals)
-			if err == nil && known {
-				return value.Abs(value), true, nil
-			}
-			return nil, false, err
+		if callee, ok := n.Callee.(*ast.IdentifierNode); ok {
+			return exactMathCall(callee.Value, n.Arguments, expression, literals)
 		}
 	case *ast.BuiltinNode:
-		if n.Name == "abs" && len(n.Arguments) == 1 {
-			value, known, err := exactMathOperand(n.Arguments[0], expression, literals)
-			if err == nil && known {
-				return value.Abs(value), true, nil
-			}
-			return nil, false, err
-		}
+		return exactMathCall(n.Name, n.Arguments, expression, literals)
 	}
 	return nil, false, nil
 }
 
+func exactMathCall(name string, arguments []ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {
+	if name != "abs" && name != "pow" {
+		return nil, false, nil
+	}
+	if (name == "abs" && len(arguments) != 1) || (name == "pow" && len(arguments) != 2) {
+		return nil, false, nil
+	}
+	values := make([]*big.Rat, len(arguments))
+	for i, argument := range arguments {
+		value, known, err := exactMathOperand(argument, expression, literals)
+		if err != nil || !known {
+			return nil, false, err
+		}
+		values[i] = value
+	}
+	if name == "abs" {
+		return values[0].Abs(values[0]), true, nil
+	}
+	return exactMathPower(values[0], values[1])
+}
+
+// exactMathPower computes only a bounded integer exponent. Anything else stays
+// unknown to the conservative guard and to expr's ordinary float64 evaluation.
+func exactMathPower(base, exponent *big.Rat) (*big.Rat, bool, error) {
+	if !exponent.IsInt() || !exponent.Num().IsInt64() {
+		return nil, false, nil
+	}
+	power := exponent.Num().Int64()
+	if power < -mathMaxExactPowerBits || power > mathMaxExactPowerBits || (power < 0 && base.Sign() == 0) {
+		return nil, false, nil
+	}
+	if power == 0 {
+		return big.NewRat(1, 1), true, nil
+	}
+	absolute := power
+	if absolute < 0 {
+		absolute = -absolute
+	}
+	numerator := new(big.Int).Exp(base.Num(), big.NewInt(absolute), nil)
+	denominator := new(big.Int).Exp(base.Denom(), big.NewInt(absolute), nil)
+	if power < 0 {
+		numerator, denominator = denominator, numerator
+	}
+	return new(big.Rat).SetFrac(numerator, denominator), true, nil
+}
+
+func exactMathOperandIsLarge(value *big.Rat, known bool) bool {
+	return known && new(big.Rat).Abs(value).Cmp(big.NewRat(mathMaxExactFractionalSum, 1)) >= 0
+}
+
 func containsLargeFloat64(node ast.Node) bool {
 	if value, ok := node.(*ast.FloatNode); ok {
-		return math.Abs(value.Value) > mathMaxExactFractionalSum
+		return math.Abs(value.Value) >= mathMaxExactFractionalSum
 	}
 	var children []ast.Node
 	switch n := node.(type) {
@@ -621,7 +651,7 @@ func checkFloatLiteralExactness(expression string) error {
 			continue
 		}
 		value, err := strconv.ParseFloat(text, 64)
-		if err != nil || math.Abs(value) <= mathMaxExactFractionalSum {
+		if err != nil || math.Abs(value) < mathMaxExactFractionalSum {
 			continue
 		}
 		actual := new(big.Rat).SetFloat64(value)

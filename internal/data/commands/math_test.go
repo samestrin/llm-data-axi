@@ -815,6 +815,7 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 func TestMathExactLargeDecimalControlsStillSucceed(t *testing.T) {
 	for _, tc := range []struct{ expression, want string }{
 		{"2**51 + 0.5", "2251799813685248.5"},
+		{"pow(2,51) + 0.5", "2251799813685248.5"},
 		{"4503599627370496 * 0.5", "2251799813685248"},
 		{"4503599627370496 - 0.5", "4503599627370495.5"},
 		{"(-4503599627370496) + 0.5", "-4503599627370495.5"},
