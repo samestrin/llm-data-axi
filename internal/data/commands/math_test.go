@@ -865,6 +865,71 @@ func TestMathExactLargeDecimalControlsStillSucceed(t *testing.T) {
 	}
 }
 
+// Defends exactMathSqrt's two guards. Without the perfect-square check,
+// sqrt(2) is treated as the exact integer 1, the sum passes the 2^51 guard, and
+// float64 prints a rounded answer. Without the negative-root check, big.Int.Sqrt
+// panics on -1 and the command crashes instead of refusing.
+func TestMathSqrtGuardsRefuseInexactAndNegativeRoots(t *testing.T) {
+	for _, expression := range []string{"sqrt(2) + 2**51", "sqrt(-1) + 2**51"} {
+		t.Run(expression, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panicked instead of refusing: %v", r)
+				}
+			}()
+			code, stdout, stderr := runCLI(t, "math", expression, "--json")
+			var payload struct {
+				Error   bool   `json:"error"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+				t.Fatalf("invalid JSON: %v: %q", err, stdout)
+			}
+			want := "math: " + strings.ReplaceAll(expression, "**", "^") + ": addition or subtraction above 2^51 cannot be proven exact in float64"
+			if code != 1 || !payload.Error || payload.Message != want || strings.Contains(stdout, "result") || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want the refusal %q", code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// Known-good control for the perfect-square guard: a rational perfect square
+// is exact, so its sum above 2^51 must still print every digit.
+func TestMathSqrtOfRationalPerfectSquareStaysExact(t *testing.T) {
+	code, stdout, stderr := runCLI(t, "math", "sqrt(6.25) + 2**51", "--json")
+	var payload struct {
+		Result json.Number `json:"result"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(stdout))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil {
+		t.Fatalf("invalid JSON: %v: %q", err, stdout)
+	}
+	if code != 0 || payload.Result.String() != "2251799813685250.5" || stderr != "" {
+		t.Errorf("exit %d result=%q stderr=%q, want 2251799813685250.5", code, payload.Result, stderr)
+	}
+}
+
+// Defends exactMathCall's empty min()/max() branch: with no arguments it
+// reports 0, matching what expr itself evaluates, so the sum above 2^51 is
+// exact and must print 2^51 unchanged rather than a refusal or another number.
+func TestMathEmptyMinMaxAreZeroInLargeSums(t *testing.T) {
+	for _, expression := range []string{"min() + 2**51", "max() + 2**51", "2**51 - min()", "2**51 - max()"} {
+		code, stdout, stderr := runCLI(t, "math", expression, "--json")
+		var payload struct {
+			Result json.Number `json:"result"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payload); err != nil {
+			t.Fatalf("%s: invalid JSON: %v: %q", expression, err, stdout)
+		}
+		if code != 0 || payload.Result.String() != "2251799813685248" || stderr != "" {
+			t.Errorf("%s: exit %d result=%q stderr=%q, want 2251799813685248", expression, code, payload.Result, stderr)
+		}
+	}
+}
+
 // TestMathBigLiteralSyntaxErrorShowsTheCallersText defends the error a
 // caller reads when an expression holding a literal outside int64 does not
 // parse: the snippet and its caret must be the caller's own text, not the
