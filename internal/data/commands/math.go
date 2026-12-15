@@ -544,16 +544,23 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 		value := new(big.Rat)
 		switch n.Operator {
 		case "+":
-			return value.Add(left, right), true, nil
+			value.Add(left, right)
 		case "-":
-			return value.Sub(left, right), true, nil
+			value.Sub(left, right)
 		case "*":
-			return value.Mul(left, right), true, nil
+			value.Mul(left, right)
 		case "/":
-			if right.Sign() != 0 {
-				return value.Quo(left, right), true, nil
+			if right.Sign() == 0 {
+				return nil, false, nil
 			}
+			value.Quo(left, right)
+		default:
+			return nil, false, nil
 		}
+		if !exactMathBinaryMatchesFloat64(n.Operator, left, right, value) {
+			return nil, false, nil
+		}
+		return value, true, nil
 	case *ast.CallNode:
 		if callee, ok := n.Callee.(*ast.IdentifierNode); ok {
 			return exactMathCall(callee.Value, n.Arguments, expression, literals)
@@ -562,6 +569,31 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 		return exactMathCall(n.Name, n.Arguments, expression, literals)
 	}
 	return nil, false, nil
+}
+
+// exactMathBinaryMatchesFloat64 rejects an exact rational intermediate when
+// expr's operation-by-operation float64 evaluation would round any operand or
+// the result. The large-sum guard must compare the answer expr will print,
+// rather than a different all-rational evaluation of the same syntax.
+func exactMathBinaryMatchesFloat64(operator string, left, right, exact *big.Rat) bool {
+	leftFloat, leftExact := left.Float64()
+	rightFloat, rightExact := right.Float64()
+	exactFloat, resultExact := exact.Float64()
+	if !leftExact || !rightExact || !resultExact {
+		return false
+	}
+	var actual float64
+	switch operator {
+	case "+":
+		actual = leftFloat + rightFloat
+	case "-":
+		actual = leftFloat - rightFloat
+	case "*":
+		actual = leftFloat * rightFloat
+	case "/":
+		actual = leftFloat / rightFloat
+	}
+	return actual == exactFloat
 }
 
 func exactMathCall(name string, arguments []ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {

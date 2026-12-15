@@ -152,6 +152,8 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	return data, nil
 }
 
+const yamlMaxDetachedContainers = 100000
+
 // detachYAMLContainers returns a copy of value in which no map or slice
 // is shared between two references.
 //
@@ -161,32 +163,53 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 // anchor and every other alias of it, and the file write below would
 // persist that change under keys the caller never named. Copying each
 // reference afresh — deliberately without memoisation, so a shared DAG
-// becomes independent containers — is what breaks the sharing. The copy
-// costs the size of the document, which these paths are about to rewrite
-// from scratch anyway.
-func detachYAMLContainers(value interface{}) interface{} {
+// becomes independent containers — is what breaks the sharing. The expanded
+// form can be exponentially larger than the source, so the copy refuses to
+// exceed yamlMaxDetachedContainers instead of exhausting CPU and memory.
+func detachYAMLContainers(value interface{}, remaining *int) (interface{}, error) {
 	switch v := value.(type) {
 	case map[string]interface{}:
+		if *remaining == 0 {
+			return nil, fmt.Errorf("YAML alias expansion exceeds %d containers", yamlMaxDetachedContainers)
+		}
+		*remaining--
 		copied := make(map[string]interface{}, len(v))
 		for key, item := range v {
-			copied[key] = detachYAMLContainers(item)
+			detached, err := detachYAMLContainers(item, remaining)
+			if err != nil {
+				return nil, err
+			}
+			copied[key] = detached
 		}
-		return copied
+		return copied, nil
 	case []interface{}:
+		if *remaining == 0 {
+			return nil, fmt.Errorf("YAML alias expansion exceeds %d containers", yamlMaxDetachedContainers)
+		}
+		*remaining--
 		copied := make([]interface{}, len(v))
 		for i, item := range v {
-			copied[i] = detachYAMLContainers(item)
+			detached, err := detachYAMLContainers(item, remaining)
+			if err != nil {
+				return nil, err
+			}
+			copied[i] = detached
 		}
-		return copied
+		return copied, nil
 	default:
-		return v
+		return v, nil
 	}
 }
 
 // detachYAMLRootMap is detachYAMLContainers for the document root, which
 // readYAMLAsMap has already established is a mapping.
-func detachYAMLRootMap(data map[string]interface{}) map[string]interface{} {
-	return detachYAMLContainers(data).(map[string]interface{})
+func detachYAMLRootMap(data map[string]interface{}) (map[string]interface{}, error) {
+	remaining := yamlMaxDetachedContainers
+	detached, err := detachYAMLContainers(data, &remaining)
+	if err != nil {
+		return nil, err
+	}
+	return detached.(map[string]interface{}), nil
 }
 
 // yamlASTValue retains untagged scalar source tokens in maps and sequences.
@@ -1280,7 +1303,10 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 	}
 	// Aliases in the decoded document share their anchor's expansion; detach
 	// them so setting through one key cannot write through another.
-	data = detachYAMLRootMap(data)
+	data, mapErr = detachYAMLRootMap(data)
+	if mapErr != nil {
+		return mapErr
+	}
 	if setErr := setValueAtPath(data, dotPath, value); setErr != nil {
 		return setErr
 	}

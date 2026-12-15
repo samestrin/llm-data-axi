@@ -579,7 +579,10 @@ Examples:
 				// Aliases in the decoded document share their anchor's
 				// expansion; detach them so setting through one key cannot
 				// write through another.
-				data = detachYAMLRootMap(data)
+				data, err = detachYAMLRootMap(data)
+				if err != nil {
+					return fmt.Errorf("failed to write config file: %w", err)
+				}
 				for i, key := range keys {
 					if err := setValueAtPath(data, key, values[i]); err != nil {
 						return fmt.Errorf("failed to set %s: %w", key, err)
