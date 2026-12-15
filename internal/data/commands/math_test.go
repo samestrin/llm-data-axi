@@ -482,9 +482,10 @@ func TestMathOrdinaryResultsStayByteIdentical(t *testing.T) {
 						t.Errorf("stderr=%q, want empty", stderr)
 					}
 					want := tc.toon
-					if mode.name == "JSON" {
+					switch mode.name {
+					case "JSON":
 						want = tc.json
-					} else if mode.name == "plain" {
+					case "plain":
 						want = tc.plain
 					}
 					if stdout != want {
@@ -784,6 +785,7 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 		"abs(4503599627370496) + 0.5",
 		"pow(2,52) + 0.5",
 		"pow(2,-2) + 2**51",
+		"(9007199254740992 / 49) * 49 - 9007199254740992",
 		"pow(2,0.5) + 2**51",
 		"pow(0,-1) + 2**51",
 		"2**53 + 0.5",
@@ -825,6 +827,8 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 func TestMathExactLargeDecimalControlsStillSucceed(t *testing.T) {
 	for _, tc := range []struct{ expression, want string }{
 		{"2**51 + 0.5", "2251799813685248.5"},
+		{"((2**51 / 2) * 2) + 0.5", "2251799813685248.5"},
+		{"(4503599627370496 / 2) * 2 - 4503599627370496", "0"},
 		{"pow(2,51) + 0.5", "2251799813685248.5"},
 		{"sqrt(4) + 2**51", "2251799813685250"},
 		{"2**51 + sqrt(9)", "2251799813685251"},
