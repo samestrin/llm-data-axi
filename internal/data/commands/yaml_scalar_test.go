@@ -248,6 +248,9 @@ func TestYAMLGetExplicitTags(t *testing.T) {
 		want     string
 	}{
 		{name: "string", spelling: "!!str 123", want: `"123"`},
+		{name: "null string", spelling: "!!str null", want: `"null"`},
+		{name: "tilde string", spelling: "!!str ~", want: `"~"`},
+		{name: "empty quoted string", spelling: `!!str ""`, want: `""`},
 		{name: "integer", spelling: `!!int "123"`, want: "123"},
 		{name: "plain integer", spelling: "!!int 123", want: "123"},
 		{name: "unsigned integer", spelling: `!!int "18446744073709551615"`, want: "18446744073709551615"},
@@ -631,6 +634,65 @@ func TestYAMLApplyTagRejectsWrongShapes(t *testing.T) {
 // A tagged integer of any size keeps every digit, as an untagged one does,
 // spellings goccy already read as an exact integer (08, 1e3) still read,
 // and a value that is not an integer is refused.
+// Defends explicit tags against null and empty content becoming a successful
+// zero value: !!bool ~ and !!float "" must be refused, while an empty !!str is
+// the empty string rather than the four letters of a YAML null token.
+func TestYAMLGetRejectsEmptyBoolAndFloatTags(t *testing.T) {
+	for _, tc := range []struct {
+		tag      string
+		spelling string
+	}{
+		{"!!bool", "~"},
+		{"!!bool", "null"},
+		{"!!bool", `""`},
+		{"!!bool", ""},
+		{"!!float", "~"},
+		{"!!float", "null"},
+		{"!!float", `""`},
+		{"!!float", ""},
+	} {
+		t.Run(tc.tag+" "+tc.spelling, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "value: "+tc.tag+" "+tc.spelling)
+			code, stdout, _ := runCLI(t, "yaml", "get", "--file", file, "value", "--json")
+			if code != 1 || !strings.Contains(stdout, "invalid "+tc.tag+" value") {
+				t.Errorf("exit %d stdout=%q, want an invalid %s refusal", code, stdout, tc.tag)
+			}
+		})
+	}
+
+	file := createTestYAML(t, t.TempDir(), "value: !!str")
+	got := runYAMLScalar(t, file, "--json")
+	if want := `{"key":"value","value":""}` + "\n"; got != want {
+		t.Errorf("empty !!str output = %q, want %q", got, want)
+	}
+}
+
+// Defends TOON dry-run previews against the generic AXI number projection:
+// old values must keep the same digits and decimal spelling as yaml get, for
+// both set and multiset, rather than rounding a large integer through float64.
+func TestYAMLDryRunTOONKeepsOldNumberSpellings(t *testing.T) {
+	const large = "12345678901234567890123"
+	file := createTestYAML(t, t.TempDir(), "a: 1.0\nb: "+large+"\n")
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"yaml", "set", "--file", file, "a", "2", "--dry-run"}, want: []string{"1.0"}},
+		{args: []string{"yaml", "set", "--file", file, "b", "2", "--dry-run"}, want: []string{large}},
+		{args: []string{"yaml", "multiset", "--file", file, "a", "2", "b", "2", "--dry-run"}, want: []string{"1.0", large}},
+	} {
+		got := runYAMLScalarCommand(t, tc.args...)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: TOON preview lost old value %s: %q", tc.args, want, got)
+			}
+		}
+		if strings.Contains(got, "12345678901234568000000") {
+			t.Errorf("%v: TOON preview rounded the large old integer: %q", tc.args, got)
+		}
+	}
+}
+
 func TestYAMLGetIntTagIsExactOrRefused(t *testing.T) {
 	for _, tc := range []struct {
 		spelling string

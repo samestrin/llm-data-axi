@@ -68,8 +68,9 @@ fence names none) and its code.
 The scan is the one llm-tools used, so the blocks are the ones llm-tools
 found: only a ` + "```" + ` fence opens a block, its info string must be a bare word
 (go, not c++ or go title=x) followed by a newline, and the block ends at the
-first closing ` + "```" + `. A ~~~ fence, an indented fence, an unclosed fence or a
-fence inside another block's code is not a block.
+first closing ` + "```" + `. A ~~~ fence, an indented fence or an unclosed fence is
+not a block. The scan does not track nesting: an unrecognized opener can leave
+its closing fence to open a later block.
 
 --language keeps only the blocks whose fence names that language (matched
 case-insensitively) and renumbers what it keeps. --list drops the code and

@@ -73,21 +73,35 @@ func prepareStubs(t *testing.T, fcList []string, missing ...string) stubDir {
 	return st
 }
 
-// runRenderScript runs the script with the stub directory first on PATH and
-// only the system directories after it, from a directory that is not the
-// repository root, so the script has to find the root itself the way the
-// release checklist tells the operator to run it from anywhere. It returns the
-// combined output and the exit error.
+// runRenderScript runs the script with only the stubs and a private directory
+// of the five host tools the script and stubs need. Host /usr/bin and /bin stay
+// off PATH: otherwise removing a vhs, ttyd, ffmpeg or fc-list stub could find
+// the real installed tool and make the missing-tool test exercise the wrong
+// binary. The working directory is outside the repository, so the script still
+// has to find the root itself as the release checklist requires.
 func runRenderScript(t *testing.T, st stubDir) (string, error) {
 	t.Helper()
 	script, err := filepath.Abs(renderScript)
 	if err != nil {
 		t.Fatal(err)
 	}
+	tools := filepath.Join(filepath.Dir(st.dir), "host-tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bash", "dirname", "tr", "grep", "cat"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatalf("test host has no %s: %v", name, err)
+		}
+		if err := os.Symlink(path, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cmd := exec.Command("bash", script)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
-		"PATH=" + st.dir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"PATH=" + st.dir + string(os.PathListSeparator) + tools,
 		"VHS_MARKER=" + st.marker,
 	}
 	out, err := cmd.CombinedOutput()

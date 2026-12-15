@@ -1773,6 +1773,113 @@ func TestSetupUninstallSecondRunJSONChangedFalse(t *testing.T) {
 	}
 }
 
+// Defends the owner's directory-ownership decision: an already empty directory
+// has had nothing removed from it by this run, so uninstall leaves it alone even
+// when its name is one setup could have created.
+func TestSetupUninstallKeepsPreexistingEmptyDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		dir    string
+	}{
+		{target: "claude", dir: ".claude"},
+		{target: "codex", dir: ".codex"},
+		{target: "opencode", dir: filepath.Join(".opencode", "plugins")},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			project, _ := setupEnv(t)
+			dir := filepath.Join(project, tc.dir)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runSetupCmd(t, "--path", project, "--target", tc.target, "--uninstall", "--json")
+			if err != nil {
+				t.Fatalf("uninstall: %v", err)
+			}
+			if _, err := os.Stat(dir); err != nil {
+				t.Errorf("pre-existing empty directory was removed: %v", err)
+			}
+			var res SetupResult
+			if err := json.Unmarshal([]byte(out), &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Changed {
+				t.Errorf("retaining an already empty directory reported changed=true: %+v", res.Files)
+			}
+			for _, file := range res.Files {
+				if file.Path == tc.dir && file.Status != "skipped" {
+					t.Errorf("empty directory outcome = %+v, want skipped", file)
+				}
+			}
+		})
+	}
+}
+
+// Defends actual outcomes after an apply failure: skipped foreign content,
+// retained Codex configuration and an absent OpenCode plugin were never going
+// to be attempted, so a later failure must not rewrite them to not_attempted.
+func TestSetupUninstallFailurePreservesSkippedAndUnchanged(t *testing.T) {
+	project, _ := setupEnv(t)
+	if _, err := runSetupCmd(t, "--path", project, "--target", "claude,codex"); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, skillPath(project), "foreign skill\n")
+	oldRemove := setupRemove
+	t.Cleanup(func() { setupRemove = oldRemove })
+	setupRemove = func(path string) error {
+		if path == settingsPath(project) {
+			return fmt.Errorf("forced first delete failure")
+		}
+		return os.Remove(path)
+	}
+
+	_, err := runSetupCmd(t, "--path", project, "--target", "claude,codex,opencode", "--uninstall", "--json")
+	if err == nil {
+		t.Fatal("forced uninstall failure returned nil")
+	}
+	res := setupErrorResult(t, err)
+	for _, want := range []SetupFile{
+		{Path: filepath.Join(".claude", "skills", "llm-data", "SKILL.md"), Status: "skipped", Reason: "differs from setupSkillContent"},
+		{Path: filepath.Join(".codex", "config.toml"), Status: "skipped", Reason: "features.hooks has unknown ownership; retained"},
+		{Path: openCodePluginRel, Status: "unchanged"},
+	} {
+		found := false
+		for _, got := range res.Files {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("outcomes omit %+v after the failure: %+v", want, res.Files)
+		}
+	}
+}
+
+// Defends the Codex skip reason against claiming ownership of an absent key:
+// an existing config without features.hooks=true is unchanged, not skipped for
+// ownership of a setting it does not contain.
+func TestSetupUninstallCodexConfigWithoutHooksIsUnchanged(t *testing.T) {
+	project, _ := setupEnv(t)
+	writeProjectFile(t, codexConfigPath(project), "model = \"o3\"\n")
+	out, err := runSetupCmd(t, "--path", project, "--target", "codex", "--uninstall", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res SetupResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range res.Files {
+		if file.Path == filepath.Join(".codex", "config.toml") {
+			if file.Status != "unchanged" || file.Reason != "" {
+				t.Errorf("config outcome = %+v, want unchanged without an ownership reason", file)
+			}
+			return
+		}
+	}
+	t.Fatalf("outcomes omit config.toml: %+v", res.Files)
+}
+
 // Defends setup --help describing --uninstall (epic 33). The flag list alone
 // names it, so the description and examples above "Flags:" are checked on
 // their own: help that only lists the flag tells a caller nothing about what

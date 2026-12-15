@@ -1272,6 +1272,52 @@ func TestBuildHighestArgsPassesNoGitignore(t *testing.T) {
 	t.Fatal("no highest tool registered")
 }
 
+// Defends the three remaining search/count MCP tools against accepting
+// no_gitignore and silently dropping it: each schema advertises the boolean and
+// each builder passes the CLI's actual --no-gitignore flag, with false omitted.
+func TestSearchAndCountToolsPassNoGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		build func(map[string]interface{}) []string
+		args  map[string]interface{}
+		want  []string
+	}{
+		{"grep", buildGrepArgs, map[string]interface{}{"pattern": "x", "paths": []interface{}{"p"}, "no_gitignore": true}, []string{"grep", "--no-gitignore", "--", "x", "p"}},
+		{"multigrep", buildMultigrepArgs, map[string]interface{}{"keywords": "x", "path": "p", "no_gitignore": true}, []string{"multigrep", "--keywords", "x", "--path", "p", "--no-gitignore", "--json", "--min"}},
+		{"count", buildCountArgs, map[string]interface{}{"mode": "files", "path": "p", "no_gitignore": true}, []string{"count", "--mode", "files", "--path", "p", "--no-gitignore", "--json", "--min"}},
+		{"grep false", buildGrepArgs, map[string]interface{}{"pattern": "x", "paths": []interface{}{"p"}, "no_gitignore": false}, []string{"grep", "--", "x", "p"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.build(tc.args); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("build(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	found := map[string]bool{}
+	for _, tool := range GetToolDefinitions() {
+		name := strings.TrimPrefix(tool.Name, ToolPrefix)
+		if name != "grep" && name != "multigrep" && name != "count" {
+			continue
+		}
+		found[name] = true
+		var schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if schema.Properties["no_gitignore"].Type != "boolean" {
+			t.Errorf("%s schema must advertise no_gitignore as a boolean: %s", tool.Name, tool.InputSchema)
+		}
+	}
+	if len(found) != 3 {
+		t.Fatalf("want grep, multigrep and count tools registered, found %v", found)
+	}
+}
+
 // Defends epic 38 fix F1: discover-tests and detect apply the .gitignore rule
 // and honour --no-gitignore on the CLI, but their MCP tools neither advertised
 // no_gitignore nor forwarded it, so a client sending no_gitignore: true was

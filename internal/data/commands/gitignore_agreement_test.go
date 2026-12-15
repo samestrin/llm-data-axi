@@ -3,6 +3,7 @@ package commands
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,7 +102,7 @@ func fileSets(t *testing.T) (lists map[string][]string, counts map[string]int) {
 			FilesMatched []string `json:"files_matched"`
 		} `json:"results"`
 	}
-	runJSON(t, &multigrep, "multigrep", "--path", ".", "--keywords", "needle", "--max-per-keyword", "100")
+	runJSON(t, &multigrep, "multigrep", "--path", ".", "--keywords", "needle", "--max-per-keyword", "100", "--no-exclude")
 
 	var catfiles struct {
 		Files []struct {
@@ -454,5 +455,187 @@ func TestCountPatternBelowRootFollowsNestedGitignore(t *testing.T) {
 	runJSON(t, &got, "count", "--mode", "files", "--pattern", "sub/*.txt", "--path", ".")
 	if got.Count != 0 {
 		t.Errorf("count --pattern sub/*.txt = %d, want 0: sub/.gitignore ignores *.txt", got.Count)
+	}
+}
+
+// gitIgnoredPaths uses Git itself as the independent oracle for the contents
+// glob fixtures. check-ignore exits 1 when none of the paths are ignored, which
+// is a valid answer rather than a test harness failure.
+func gitIgnoredPaths(t *testing.T, root string, paths ...string) map[string]bool {
+	t.Helper()
+	cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--stdin")
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\n") + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+			t.Fatalf("git check-ignore: %v", err)
+		}
+	}
+	ignored := make(map[string]bool)
+	for _, path := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if path != "" {
+			ignored[filepath.FromSlash(path)] = true
+		}
+	}
+	return ignored
+}
+
+// Defends negation below a contents glob. go-gitignore reports X/* and X/** as
+// matching the synthetic directory spelling X/, but Git does not ignore X
+// itself: it enters X and applies !X/keep. Treating that match as an ignored
+// ancestor made every walking command drop the re-included file with exit 0.
+func TestGitignoreContentsGlobsStillAllowNegations(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		patterns string
+		keep     string
+		drop     string
+	}{
+		{name: "single star file", patterns: "build/*\n!build/keep.txt\n", keep: "build/keep.txt", drop: "build/drop.txt"},
+		{name: "double star file", patterns: "foo/**\n!foo/keep\n", keep: "foo/keep", drop: "foo/drop"},
+		{name: "single star directory", patterns: "dir/*\n!dir/sub/\n", keep: "dir/sub/a", drop: "dir/drop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDir(t)
+			if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(tc.patterns), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{tc.keep, tc.drop} {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			ignored := gitIgnoredPaths(t, root, tc.keep, tc.drop)
+			if ignored[filepath.FromSlash(tc.keep)] || !ignored[filepath.FromSlash(tc.drop)] {
+				t.Fatalf("fixture disagrees with Git: ignored = %v, want only %s", ignored, tc.drop)
+			}
+
+			t.Chdir(root)
+			lists, counts := fileSets(t)
+			want := []string{filepath.FromSlash(tc.keep)}
+			for name, files := range lists {
+				if !slices.Equal(files, want) {
+					t.Errorf("%s files = %v, want Git's re-included set %v", name, files, want)
+				}
+			}
+			for name, count := range counts {
+				if count != 1 {
+					t.Errorf("%s count = %d, want 1", name, count)
+				}
+			}
+		})
+	}
+}
+
+// Defends Git's ** semantics in a contents glob: a leading ** matches zero or
+// more directories, so **/build/* covers both build/x.js and a/build/x.js. The
+// negation fixture also pins the root-only scope of !X/keep.txt: a/X/keep.txt
+// must stay ignored rather than inheriting the root negation.
+func TestGitignoreLeadingDoubleStarContentsGlobs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		patterns string
+		files    []string
+		visible  []string
+	}{
+		{name: "zero or more directories", patterns: "**/build/*\n", files: []string{"build/x.js", "a/build/y.js", "build/deep/z.js"}},
+		{name: "root-only negation", patterns: "**/X/*\n!X/keep.txt\n", files: []string{"X/keep.txt", "X/drop.txt", "a/X/keep.txt", "a/X/drop.txt"}, visible: []string{"X/keep.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDir(t)
+			if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(tc.patterns), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.files {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			ignored := gitIgnoredPaths(t, root, tc.files...)
+			for _, name := range tc.files {
+				wantIgnored := !slices.Contains(tc.visible, name)
+				if ignored[filepath.FromSlash(name)] != wantIgnored {
+					t.Errorf("Git oracle: %s ignored=%v, want %v (ignored set %v)", name, ignored[filepath.FromSlash(name)], wantIgnored, ignored)
+				}
+			}
+
+			t.Chdir(root)
+			var got struct {
+				Matches []struct {
+					File string `json:"file"`
+				} `json:"matches"`
+			}
+			runJSON(t, &got, "grep", "needle", ".")
+			files := make([]string, len(got.Matches))
+			for i, match := range got.Matches {
+				files[i] = match.File
+			}
+			if !slices.Equal(sorted(files), sorted(tc.visible)) {
+				t.Errorf("grep files = %v, want Git's visible set %v", files, tc.visible)
+			}
+		})
+	}
+}
+
+// Defends the owner's warning decision for an explicitly named ignored root.
+// The ignore rule still wins and the result stays empty, but every command that
+// applies it says on stderr why the named path produced no content and how to
+// include it; --no-gitignore suppresses both the rule and the warning.
+func TestNamedIgnoredRootWarnsOnStderr(t *testing.T) {
+	root := realTempDir(t)
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ignored"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ignored", "1-a.txt"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+
+	commands := [][]string{
+		{"grep", "needle", "ignored"},
+		{"multigrep", "--path", "ignored", "--keywords", "needle"},
+		{"catfiles", "ignored"},
+		{"tree", "--path", "ignored"},
+		{"stats", "--path", "ignored"},
+		{"count", "--mode", "files", "--path", "ignored"},
+		{"discover-tests", "--path", "ignored"},
+		{"detect", "--path", "ignored"},
+		{"highest", "--path", "ignored"},
+	}
+	for _, args := range commands {
+		t.Run(commandName(args), func(t *testing.T) {
+			code, _, stderr := runCLI(t, append(args, "--json")...)
+			if code != 0 {
+				t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
+			}
+			if !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, "ignored") || !strings.Contains(stderr, "--no-gitignore") {
+				t.Errorf("%v: stderr %q does not warn about the named ignored root", args, stderr)
+			}
+
+			code, _, stderr = runCLI(t, append(append([]string{}, args...), "--json", "--no-gitignore")...)
+			if code != 0 || stderr != "" {
+				t.Errorf("%v --no-gitignore: exit %d, stderr %q; want success with no ignored-root warning", args, code, stderr)
+			}
+		})
 	}
 }

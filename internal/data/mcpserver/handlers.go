@@ -451,6 +451,9 @@ func buildGrepArgs(args map[string]interface{}) []string {
 	if getBool(args, "files_only") {
 		cmdArgs = append(cmdArgs, "-l")
 	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
+	}
 	return appendPositionals(cmdArgs, positionals...)
 }
 
@@ -549,6 +552,9 @@ func buildMultigrepArgs(args map[string]interface{}) []string {
 	if getBool(args, "definitions_only") {
 		cmdArgs = append(cmdArgs, "--definitions-only")
 	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
+	}
 	if getBoolDefault(args, "json", true) {
 		cmdArgs = append(cmdArgs, "--json")
 	}
@@ -600,6 +606,9 @@ func buildCountArgs(args map[string]interface{}) []string {
 	// this repository refuses everywhere else.
 	if pattern, ok := args["pattern"].(string); ok {
 		cmdArgs = append(cmdArgs, "--pattern", pattern)
+	}
+	if getBool(args, "no_gitignore") {
+		cmdArgs = append(cmdArgs, "--no-gitignore")
 	}
 	if getBoolDefault(args, "json", true) {
 		cmdArgs = append(cmdArgs, "--json")

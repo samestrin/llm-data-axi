@@ -45,6 +45,9 @@ Exact integers and float64:
   operand beyond 2^53 is refused with exit 1 rather than rounded.
   Nothing else is evaluated: a comparison, ?:, a boolean, a string, a
   name or any other function (int(), len()) is refused with exit 1.
+  Near 2^53, + and - are refused when the exact answer is not representable
+  in float64, as is a large decimal literal float64 cannot represent exactly;
+  these can lose information even when the final magnitude is within 2^53.
 
 Note: For expressions starting with -, use quotes or = prefix:
   llm-data math "(-5 + 10)"
@@ -121,6 +124,9 @@ func runMath(cmd *cobra.Command, args []string) error {
 	// integer is an int64 that wraps, so it is refused before anything runs.
 	if construct := unsupportedMathConstruct(tree.Node, literals); construct != "" {
 		return fmt.Errorf("math: %s: %s is not supported: math takes numbers, + - * / %% ** and %s", expression, construct, strings.Join(mathHelpers, ", "))
+	}
+	if err := checkFloatLiteralExactness(expression); err != nil {
+		return err
 	}
 
 	var result any
@@ -220,8 +226,9 @@ func runMath(cmd *cobra.Command, args []string) error {
 }
 
 const (
-	mathMaxExactInteger   = 1 << 53
-	mathMaxExactPowerBits = 32768
+	mathMaxExactInteger       = 1 << 53
+	mathMaxExactFractionalSum = 1 << 51
+	mathMaxExactPowerBits     = 32768
 )
 
 // mathHelpers are the functions math documents. A call to anything else is
@@ -443,7 +450,13 @@ func checkFloatOperands(node ast.Node, expression string, literals map[string]*b
 		if err := checkFloatOperands(n.Left, expression, literals); err != nil {
 			return err
 		}
-		return checkFloatOperands(n.Right, expression, literals)
+		if err := checkFloatOperands(n.Right, expression, literals); err != nil {
+			return err
+		}
+		if n.Operator == "+" || n.Operator == "-" {
+			return checkLargeFloatSum(n.Operator, n.Left, n.Right, expression, literals)
+		}
+		return nil
 	case *ast.CallNode:
 		for _, argument := range n.Arguments {
 			if err := checkFloatOperands(argument, expression, literals); err != nil {
@@ -455,6 +468,272 @@ func checkFloatOperands(node ast.Node, expression string, literals map[string]*b
 			if err := checkFloatOperands(argument, expression, literals); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// checkLargeFloatSum compares an addition or subtraction's exact rational
+// answer with the nearest float64 when both operands are statically known.
+// Above 2^51, an unknown float64 sub-expression is refused too: the command
+// cannot prove that evaluating it and then adding it preserves the answer.
+func checkLargeFloatSum(operator string, left, right ast.Node, expression string, literals map[string]*big.Int) error {
+	leftValue, leftKnown, err := exactMathOperand(left, expression, literals)
+	if err != nil {
+		return err
+	}
+	rightValue, rightKnown, err := exactMathOperand(right, expression, literals)
+	if err != nil {
+		return err
+	}
+	large := containsLargeFloat64(left) || containsLargeFloat64(right) ||
+		exactMathOperandIsLarge(leftValue, leftKnown) || exactMathOperandIsLarge(rightValue, rightKnown)
+	if !large {
+		return nil
+	}
+	if leftKnown && rightKnown {
+		result := new(big.Rat)
+		if operator == "-" {
+			result.Sub(leftValue, rightValue)
+		} else {
+			result.Add(leftValue, rightValue)
+		}
+		if _, exact := result.Float64(); !exact {
+			return fmt.Errorf("math: %s: addition or subtraction above 2^51 is not exact in float64", expression)
+		}
+		return nil
+	}
+	return fmt.Errorf("math: %s: addition or subtraction above 2^51 cannot be proven exact in float64", expression)
+}
+
+// exactMathOperand returns the exact value of an integer or float64 literal and
+// of simple arithmetic over those values. A helper whose result is not trivially
+// known is left to the conservative large-float guard.
+func exactMathOperand(node ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {
+	if integer, exact, err := exactInteger(node, expression, literals); err != nil || exact {
+		if exact {
+			return new(big.Rat).SetInt(integer), true, nil
+		}
+		return nil, false, err
+	}
+	switch n := node.(type) {
+	case *ast.FloatNode:
+		value := new(big.Rat).SetFloat64(n.Value)
+		if value == nil {
+			return nil, false, nil
+		}
+		return value, true, nil
+	case *ast.UnaryNode:
+		value, known, err := exactMathOperand(n.Node, expression, literals)
+		if err != nil || !known {
+			return nil, false, err
+		}
+		if n.Operator == "-" {
+			value.Neg(value)
+		}
+		return value, true, nil
+	case *ast.BinaryNode:
+		left, leftKnown, err := exactMathOperand(n.Left, expression, literals)
+		if err != nil || !leftKnown {
+			return nil, false, err
+		}
+		right, rightKnown, err := exactMathOperand(n.Right, expression, literals)
+		if err != nil || !rightKnown {
+			return nil, false, err
+		}
+		value := new(big.Rat)
+		switch n.Operator {
+		case "+":
+			return value.Add(left, right), true, nil
+		case "-":
+			return value.Sub(left, right), true, nil
+		case "*":
+			return value.Mul(left, right), true, nil
+		case "/":
+			if right.Sign() != 0 {
+				return value.Quo(left, right), true, nil
+			}
+		}
+	case *ast.CallNode:
+		if callee, ok := n.Callee.(*ast.IdentifierNode); ok {
+			return exactMathCall(callee.Value, n.Arguments, expression, literals)
+		}
+	case *ast.BuiltinNode:
+		return exactMathCall(n.Name, n.Arguments, expression, literals)
+	}
+	return nil, false, nil
+}
+
+func exactMathCall(name string, arguments []ast.Node, expression string, literals map[string]*big.Int) (*big.Rat, bool, error) {
+	switch name {
+	case "abs", "round", "floor", "ceil", "sqrt":
+		if len(arguments) != 1 {
+			return nil, false, nil
+		}
+	case "pow":
+		if len(arguments) != 2 {
+			return nil, false, nil
+		}
+	case "min", "max":
+	default:
+		return nil, false, nil
+	}
+	values := make([]*big.Rat, len(arguments))
+	for i, argument := range arguments {
+		value, known, err := exactMathOperand(argument, expression, literals)
+		if err != nil || !known {
+			return nil, false, err
+		}
+		values[i] = value
+	}
+	switch name {
+	case "abs":
+		return values[0].Abs(values[0]), true, nil
+	case "pow":
+		return exactMathPower(values[0], values[1])
+	case "round":
+		return exactMathRound(values[0]), true, nil
+	case "floor":
+		return exactMathFloor(values[0]), true, nil
+	case "ceil":
+		return exactMathCeil(values[0]), true, nil
+	case "sqrt":
+		return exactMathSqrt(values[0])
+	case "min", "max":
+		if len(values) == 0 {
+			return big.NewRat(0, 1), true, nil
+		}
+		result := values[0]
+		for _, value := range values[1:] {
+			comparison := value.Cmp(result)
+			if (name == "min" && comparison < 0) || (name == "max" && comparison > 0) {
+				result = value
+			}
+		}
+		return result, true, nil
+	}
+	return nil, false, nil
+}
+
+func exactMathFloor(value *big.Rat) *big.Rat {
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(value.Num(), value.Denom(), remainder)
+	if remainder.Sign() < 0 {
+		integer.Sub(integer, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+func exactMathCeil(value *big.Rat) *big.Rat {
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(value.Num(), value.Denom(), remainder)
+	if remainder.Sign() > 0 {
+		integer.Add(integer, big.NewInt(1))
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+// exactMathRound applies math.Round's half-away-from-zero rule without a
+// float64 conversion of the operand.
+func exactMathRound(value *big.Rat) *big.Rat {
+	absolute := new(big.Rat).Abs(value)
+	integer, remainder := new(big.Int), new(big.Int)
+	integer.QuoRem(absolute.Num(), absolute.Denom(), remainder)
+	if new(big.Int).Lsh(remainder, 1).Cmp(absolute.Denom()) >= 0 {
+		integer.Add(integer, big.NewInt(1))
+	}
+	if value.Sign() < 0 {
+		integer.Neg(integer)
+	}
+	return new(big.Rat).SetInt(integer)
+}
+
+// exactMathSqrt knows perfect squares, including rational ones. Any other root
+// remains unknown and is handled by the large-sum guard or ordinary evaluation.
+func exactMathSqrt(value *big.Rat) (*big.Rat, bool, error) {
+	if value.Sign() < 0 {
+		return nil, false, nil
+	}
+	numerator, denominator := new(big.Int).Sqrt(value.Num()), new(big.Int).Sqrt(value.Denom())
+	if new(big.Int).Mul(numerator, numerator).Cmp(value.Num()) != 0 ||
+		new(big.Int).Mul(denominator, denominator).Cmp(value.Denom()) != 0 {
+		return nil, false, nil
+	}
+	return new(big.Rat).SetFrac(numerator, denominator), true, nil
+}
+
+// exactMathPower computes only a bounded integer exponent. Anything else stays
+// unknown to the conservative guard and to expr's ordinary float64 evaluation.
+func exactMathPower(base, exponent *big.Rat) (*big.Rat, bool, error) {
+	if !exponent.IsInt() || !exponent.Num().IsInt64() {
+		return nil, false, nil
+	}
+	power := exponent.Num().Int64()
+	if power < -mathMaxExactPowerBits || power > mathMaxExactPowerBits || (power < 0 && base.Sign() == 0) {
+		return nil, false, nil
+	}
+	if power == 0 {
+		return big.NewRat(1, 1), true, nil
+	}
+	absolute := power
+	if absolute < 0 {
+		absolute = -absolute
+	}
+	numerator := new(big.Int).Exp(base.Num(), big.NewInt(absolute), nil)
+	denominator := new(big.Int).Exp(base.Denom(), big.NewInt(absolute), nil)
+	if power < 0 {
+		numerator, denominator = denominator, numerator
+	}
+	return new(big.Rat).SetFrac(numerator, denominator), true, nil
+}
+
+func exactMathOperandIsLarge(value *big.Rat, known bool) bool {
+	return known && new(big.Rat).Abs(value).Cmp(big.NewRat(mathMaxExactFractionalSum, 1)) >= 0
+}
+
+func containsLargeFloat64(node ast.Node) bool {
+	if value, ok := node.(*ast.FloatNode); ok {
+		return math.Abs(value.Value) >= mathMaxExactFractionalSum
+	}
+	var children []ast.Node
+	switch n := node.(type) {
+	case *ast.UnaryNode:
+		children = []ast.Node{n.Node}
+	case *ast.BinaryNode:
+		children = []ast.Node{n.Left, n.Right}
+	case *ast.CallNode:
+		children = n.Arguments
+	case *ast.BuiltinNode:
+		children = n.Arguments
+	}
+	return slices.ContainsFunc(children, containsLargeFloat64)
+}
+
+// checkFloatLiteralExactness catches a large decimal literal rounded by expr's
+// parser before evaluation. Small decimals keep their established behavior;
+// near the integer boundary an inexact source value is refused rather than
+// participating in arithmetic as a different number.
+func checkFloatLiteralExactness(expression string) error {
+	tokens, err := lexer.Lex(file.NewSource(expression))
+	if err != nil {
+		return nil // the parser reports the syntax error with its source snippet
+	}
+	for _, token := range tokens {
+		if token.Kind != lexer.Number || !strings.ContainsAny(token.Value, ".eE") {
+			continue
+		}
+		text := strings.ReplaceAll(token.Value, "_", "")
+		exact, ok := new(big.Rat).SetString(text)
+		if !ok {
+			continue
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.Abs(value) < mathMaxExactFractionalSum {
+			continue
+		}
+		actual := new(big.Rat).SetFloat64(value)
+		if actual == nil || exact.Cmp(actual) != 0 {
+			return fmt.Errorf("math: %s: decimal operand %s is not exact in float64 near 2^53", expression, token.Value)
 		}
 	}
 	return nil

@@ -141,6 +141,7 @@ func runTree(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		warnIgnoredRoot(cmd, builder.ignorer, path)
 	}
 
 	// Compile exclude patterns

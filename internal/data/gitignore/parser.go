@@ -3,6 +3,7 @@ package gitignore
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -10,11 +11,16 @@ import (
 )
 
 type ignoreLayer struct {
-	dir     string
-	ignorer *ignore.GitIgnore
-	// fileIgnorer omits directory-only patterns, which never match a file.
-	fileIgnorer *ignore.GitIgnore
-	negated     map[int]bool
+	dir   string
+	rules []ignoreRule
+}
+
+type ignoreRule struct {
+	line        string
+	lineNo      int
+	negated     bool
+	dirMatcher  *ignore.GitIgnore
+	fileMatcher *ignore.GitIgnore
 }
 
 // Parser handles .gitignore pattern matching.
@@ -104,26 +110,28 @@ func (p *Parser) LoadDir(dir string) error {
 	}
 
 	lines := strings.Split(string(contents), "\n")
-	fileLines := make([]string, len(lines))
-	negated := make(map[int]bool)
+	rules := make([]ignoreRule, len(lines))
 	for i, line := range lines {
 		trimmed := strings.Trim(line, " ")
+		negated := false
 		if strings.HasPrefix(trimmed, "!") {
 			lines[i] = strings.TrimPrefix(trimmed, "!")
-			negated[i+1] = true
+			negated = true
 		}
-		// Blank rather than drop, so line numbers stay aligned with negated.
+		rules[i] = ignoreRule{
+			line:       lines[i],
+			lineNo:     i + 1,
+			negated:    negated,
+			dirMatcher: ignore.CompileIgnoreLines(lines[i]),
+		}
+		// Directory-only patterns never match an ordinary file directly;
+		// ignored directories are handled by the ancestor walk instead.
 		if !strings.HasSuffix(strings.TrimSpace(lines[i]), "/") {
-			fileLines[i] = lines[i]
+			rules[i].fileMatcher = ignore.CompileIgnoreLines(lines[i])
 		}
 	}
 
-	p.layers = append(p.layers, ignoreLayer{
-		dir:         absPath,
-		ignorer:     ignore.CompileIgnoreLines(lines...),
-		fileIgnorer: ignore.CompileIgnoreLines(fileLines...),
-		negated:     negated,
-	})
+	p.layers = append(p.layers, ignoreLayer{dir: absPath, rules: rules})
 	p.loadedDirs[absPath] = true
 	return nil
 }
@@ -185,21 +193,80 @@ func isOutside(relPath string) bool {
 }
 
 func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
-	ignorer, candidates := l.fileIgnorer, []string{relPath}
-	if isDir {
-		ignorer, candidates = l.ignorer, []string{relPath, relPath + "/"}
-	}
-
 	lineNumber := 0
 	ignored := false
-	for _, candidate := range candidates {
-		_, pattern := ignorer.MatchesPathHow(candidate)
-		if pattern != nil && pattern.LineNo >= lineNumber {
-			lineNumber = pattern.LineNo
-			ignored = !l.negated[lineNumber]
+	// Evaluate every rule rather than only the library's final match: when a
+	// Git-semantics guard rejects that last match, an earlier rule still counts.
+	for _, rule := range l.rules {
+		matcher, candidates := rule.fileMatcher, []string{relPath}
+		if isDir {
+			matcher, candidates = rule.dirMatcher, []string{relPath, relPath + "/"}
+		}
+		if matcher == nil {
+			continue
+		}
+		for i, candidate := range candidates {
+			_, pattern := matcher.MatchesPathHow(candidate)
+			if pattern == nil {
+				continue
+			}
+			line := strings.TrimSpace(rule.line)
+			// X/* ignores X's immediate children, not X itself. The library
+			// reaches X through the synthetic X/ spelling with an empty *.
+			if isDir && i == 1 && strings.HasSuffix(line, "/*") {
+				continue
+			}
+			// X/** ignores everything below X, not X itself. Check the
+			// prefix so a child such as X/sub stays ignored, including for a
+			// leading **/ pattern whose owner can occur at any depth.
+			if isDir && strings.HasSuffix(line, "/**") && contentsOwnerMatch(strings.TrimSuffix(line, "/**"), filepath.ToSlash(relPath)) {
+				continue
+			}
+			// The library lets a pattern containing a slash match under any
+			// prefix, and lets a single star cross deeper slashes. Git anchors
+			// these patterns to the rule's directory and gives ** alone that
+			// recursive meaning, so apply the segment matcher to file paths.
+			if !isDir && strings.Contains(line, "/") && !ignoreGlobMatch(line, filepath.ToSlash(relPath)) {
+				continue
+			}
+			lineNumber = rule.lineNo
+			ignored = !rule.negated
 		}
 	}
 	return lineNumber > 0, ignored
+}
+
+func ignoreGlobMatch(pattern, relPath string) bool {
+	patternParts := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	pathParts := strings.Split(relPath, "/")
+	return ignoreGlobSegmentsMatch(patternParts, pathParts)
+}
+
+// ignoreGlobSegmentsMatch applies Git's segment semantics: an ordinary glob
+// segment cannot cross a slash, while ** consumes zero or more whole segments.
+func ignoreGlobSegmentsMatch(pattern, pathParts []string) bool {
+	if len(pattern) == 0 {
+		return len(pathParts) == 0
+	}
+	if pattern[0] == "**" {
+		for i := 0; i <= len(pathParts); i++ {
+			if ignoreGlobSegmentsMatch(pattern[1:], pathParts[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(pathParts) == 0 {
+		return false
+	}
+	matched, err := path.Match(pattern[0], pathParts[0])
+	return err == nil && matched && ignoreGlobSegmentsMatch(pattern[1:], pathParts[1:])
+}
+
+// contentsOwnerMatch reports whether relPath is the directory whose contents a
+// trailing /** addresses.
+func contentsOwnerMatch(prefix, relPath string) bool {
+	return ignoreGlobMatch(prefix, relPath)
 }
 
 // RootPath returns the repository root path of the parser.

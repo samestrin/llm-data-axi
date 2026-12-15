@@ -123,6 +123,12 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	// goccy drops a bare tag at EOF when the file has no line ending. Parsing
+	// the equivalent line-terminated document retains its implicit null node,
+	// which !!bool and !!float refuse and !!str reads as an empty string.
+	if len(content) > 0 && !bytes.HasSuffix(content, []byte("\n")) {
+		content = append(content, '\n')
+	}
 
 	file, err := parser.ParseBytes(content, 0)
 	if err != nil {
@@ -485,6 +491,10 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 		if !ok {
 			return nil, fmt.Errorf("YAML !!bool value is not a scalar")
 		}
+		text = strings.TrimSpace(text)
+		if text == "" || text == "~" || strings.EqualFold(text, "null") {
+			return nil, fmt.Errorf("invalid !!bool value %s: null or empty content", node.Value.String())
+		}
 		var boolean bool
 		if err := yaml.Unmarshal([]byte(text), &boolean); err != nil {
 			return nil, fmt.Errorf("invalid !!bool value %s: %w", node.Value.String(), err)
@@ -506,6 +516,9 @@ func yamlApplyTag(tag string, node *ast.TagNode, value interface{}) (interface{}
 			return nil, fmt.Errorf("YAML !!float value is not a scalar")
 		}
 		text = strings.TrimSpace(text)
+		if text == "" || text == "~" || strings.EqualFold(text, "null") {
+			return nil, fmt.Errorf("invalid !!float value %s: null or empty content", node.Value.String())
+		}
 		var f float64
 		if err := yaml.Unmarshal([]byte(text), &f); err != nil {
 			return nil, fmt.Errorf("invalid !!float value %s: %w", node.Value.String(), err)
@@ -593,6 +606,11 @@ func yamlTagScalarText(node ast.Node) (string, bool) {
 	case *ast.StringNode:
 		if n.GetToken().Type == token.SingleQuoteType || n.GetToken().Type == token.DoubleQuoteType {
 			return fmt.Sprint(n.GetValue()), true
+		}
+		return n.GetToken().Value, true
+	case *ast.NullNode:
+		if n.GetToken().Type == token.ImplicitNullType {
+			return "", true
 		}
 		return n.GetToken().Value, true
 	case ast.ScalarNode:
@@ -1724,13 +1742,27 @@ type dryRunChange struct {
 	NewValue interface{} `json:"new_value"`
 }
 
+// yamlTOONDryRunChanges exposes the change fields to the recursive raw-number
+// projection; the struct slice itself would otherwise pass through untouched.
+func yamlTOONDryRunChanges(changes []dryRunChange) []interface{} {
+	result := make([]interface{}, len(changes))
+	for i, change := range changes {
+		result[i] = map[string]interface{}{
+			"key":       change.Key,
+			"old_value": change.OldValue,
+			"new_value": change.NewValue,
+		}
+	}
+	return result
+}
+
 // outputDryRunPreview outputs a single change preview
 func outputDryRunPreview(cmd *cobra.Command, filePath, key string, oldValue, newValue interface{}, jsonOutput, minOutput bool) error {
 	if GlobalAXIOutput {
-		return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{
+		return encodeYAMLTOONValue(cmd.OutOrStdout(), map[string]interface{}{
 			"dry_run": true,
 			"file":    filePath,
-			"changes": []dryRunChange{{Key: key, OldValue: oldValue, NewValue: newValue}},
+			"changes": yamlTOONDryRunChanges([]dryRunChange{{Key: key, OldValue: oldValue, NewValue: newValue}}),
 		})
 	}
 	if jsonOutput {
@@ -1760,10 +1792,10 @@ func outputDryRunPreview(cmd *cobra.Command, filePath, key string, oldValue, new
 // outputMultiDryRunPreview outputs multiple change previews
 func outputMultiDryRunPreview(cmd *cobra.Command, filePath string, changes []dryRunChange, jsonOutput, minOutput bool) error {
 	if GlobalAXIOutput {
-		return output.EncodeAXI(cmd.OutOrStdout(), map[string]interface{}{
+		return encodeYAMLTOONValue(cmd.OutOrStdout(), map[string]interface{}{
 			"dry_run": true,
 			"file":    filePath,
-			"changes": changes,
+			"changes": yamlTOONDryRunChanges(changes),
 		})
 	}
 	if jsonOutput {

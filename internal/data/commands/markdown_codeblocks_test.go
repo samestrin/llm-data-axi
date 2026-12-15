@@ -471,6 +471,27 @@ func TestMarkdownCodeblocksReadsCRLFFiles(t *testing.T) {
 	}
 }
 
+// Defends the owner's parity decision: behavior stays llm-tools-compatible, so
+// help must describe the lazy scan instead of claiming nested fences are
+// understood. An unrecognized opener can leave its closer to open a later block.
+func TestMarkdownCodeblocksHelpDescribesTheLazyScan(t *testing.T) {
+	root := NewRootCmd()
+	root.SetArgs([]string{"markdown", "codeblocks", "--help"})
+	var out strings.Builder
+	root.SetOut(&out)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(out.String()), " ")
+	want := "The scan does not track nesting: an unrecognized opener can leave its closing fence to open a later block."
+	if !strings.Contains(help, want) {
+		t.Errorf("codeblocks help does not describe the lazy scan %q:\n%s", want, out.String())
+	}
+	if strings.Contains(help, "a fence inside another block's code is not a block") {
+		t.Errorf("codeblocks help still overstates nesting behavior:\n%s", out.String())
+	}
+}
+
 // Defends a finding from reviewing the v2.2.0 gate: the other markdown
 // subcommands drop a leading UTF-8 byte order mark, but codeblocks did not,
 // so a fence on the first line of a BOM file missed the ^ anchor and the
