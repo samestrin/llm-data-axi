@@ -797,6 +797,8 @@ func TestMathRefusesInexactLargeDecimalSums(t *testing.T) {
 		"min((9007199254740992 / 49) * 49) - 0",
 		"max((9007199254740992 / 49) * 49) - 0",
 		"pow((9007199254740992 / 49) * 49, 1) - 0",
+		"pow(99,9) - pow(970299,3)",
+		"pow(4,26.5) - pow(8,53/3)",
 		"pow(2,0.5) + 2**51",
 		"pow(0,-1) + 2**51",
 		"2**53 + 0.5",
@@ -941,6 +943,36 @@ func TestMathEmptyMinMaxAreZeroInLargeSums(t *testing.T) {
 		}
 		if code != 0 || payload.Result.String() != "2251799813685248" || stderr != "" {
 			t.Errorf("%s: exit %d result=%q stderr=%q, want 2251799813685248", expression, code, payload.Result, stderr)
+		}
+	}
+}
+
+// Defends exactMathCall's guard for an argument with no derivable value. A
+// helper nested around sqrt(-1) or 1/0 has nothing to compute from, and without
+// the guard big.Rat dereferences nil and the command panics with exit 2 instead
+// of reporting expr's own non-finite result. A nested irrational root is still
+// an ordinary small answer.
+func TestMathNestedHelperWithoutExactArgumentDoesNotPanic(t *testing.T) {
+	for _, expression := range []string{"abs(sqrt(-1)) + 0", "round(1/0) - 0", "pow(sqrt(-1), 2) + 0"} {
+		t.Run(expression, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panicked instead of refusing: %v", r)
+				}
+			}()
+			code, stdout, stderr := runCLI(t, "math", expression, "--plain")
+			if code != 1 || !strings.Contains(stdout, "result is ") || strings.Contains(stdout, "RESULT:") || stderr != "" {
+				t.Errorf("exit %d stdout=%q stderr=%q, want the non-finite refusal", code, stdout, stderr)
+			}
+		})
+	}
+	for _, tc := range []struct{ expression, want string }{
+		{"abs(sqrt(2)) + 0", "1.41421\n"},
+		{"round(sqrt(2)) + 0", "1\n"},
+	} {
+		code, stdout, stderr := runCLI(t, "math", tc.expression, "--plain", "--min")
+		if code != 0 || stdout != tc.want || stderr != "" {
+			t.Errorf("%s: exit %d stdout=%q stderr=%q, want %q", tc.expression, code, stdout, stderr, tc.want)
 		}
 	}
 }
