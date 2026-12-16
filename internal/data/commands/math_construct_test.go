@@ -260,3 +260,28 @@ func TestMathRefusesAnUnknownNodeKind(t *testing.T) {
 		}
 	}
 }
+
+// Defends exactMathCall's representability check. math.Pow(3,-1) rounds 1/3
+// correctly, so comparing it with the nearest float64 would agree and mark the
+// exact rational known; the large-sum guard would then reason about a value
+// expr never computes. A representable result such as 2^-1 stays known.
+func TestMathPowKnownOnlyWhenFloat64HoldsTheExactValue(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		known      bool
+	}{
+		{"pow(3,-1)", false},
+		{"pow(1.1,2)", false},
+		{"pow(2,-1)", true},
+		{"pow(3,33)", true},
+	} {
+		tree, err := parser.Parse(tc.expression)
+		if err != nil {
+			t.Fatalf("%q: parse: %v", tc.expression, err)
+		}
+		value, known, err := exactMathOperand(tree.Node, tc.expression, nil)
+		if err != nil || value == nil || known != tc.known {
+			t.Errorf("%s: value=%v known=%v err=%v, want a value with known=%v", tc.expression, value, known, err, tc.known)
+		}
+	}
+}

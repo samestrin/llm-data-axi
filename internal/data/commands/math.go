@@ -612,6 +612,7 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 		return nil, false, nil
 	}
 	values := make([]*big.Rat, len(arguments))
+	floats := make([]float64, len(arguments))
 	allKnown := true
 	for i, argument := range arguments {
 		value, known, err := exactMathOperand(argument, expression, literals)
@@ -619,26 +620,48 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 			return nil, false, err
 		}
 		values[i] = value
+		floats[i], _ = value.Float64()
 		allKnown = allKnown && known
 	}
+	value := exactMathHelper(name, values)
+	if value == nil {
+		// Only a root or power can lack an exact value. Its float64 result
+		// still carries the magnitude the large-sum guard needs: pow(4,26.5)
+		// is 2^53. A non-finite result has none and stays nil.
+		approximate := math.Sqrt(floats[0])
+		if name == "pow" {
+			approximate = math.Pow(floats[0], floats[1])
+		}
+		return new(big.Rat).SetFloat64(approximate), false, nil
+	}
+	// expr evaluates the helper in float64, so the exact value is the printed
+	// one only when float64 can hold it: pow(99,9) is not 99^9 there. Agreeing
+	// with math.Pow is not enough, since a correctly rounded result agrees
+	// with the nearest float rather than the exact value. Every helper here
+	// returns a representable exact result unchanged from known arguments.
+	_, representable := value.Float64()
+	return value, allKnown && representable, nil
+}
+
+// exactMathHelper computes a helper over exact arguments. A nil value means
+// the exact answer cannot be derived, such as an irrational root.
+func exactMathHelper(name string, values []*big.Rat) *big.Rat {
 	switch name {
 	case "abs":
-		return values[0].Abs(values[0]), allKnown, nil
+		return new(big.Rat).Abs(values[0])
 	case "pow":
-		value, known, err := exactMathPower(values[0], values[1])
-		return value, allKnown && known, err
+		return exactMathPower(values[0], values[1])
 	case "round":
-		return exactMathRound(values[0]), allKnown, nil
+		return exactMathRound(values[0])
 	case "floor":
-		return exactMathFloor(values[0]), allKnown, nil
+		return exactMathFloor(values[0])
 	case "ceil":
-		return exactMathCeil(values[0]), allKnown, nil
+		return exactMathCeil(values[0])
 	case "sqrt":
-		value, known, err := exactMathSqrt(values[0])
-		return value, allKnown && known, err
+		return exactMathSqrt(values[0])
 	case "min", "max":
 		if len(values) == 0 {
-			return big.NewRat(0, 1), true, nil
+			return big.NewRat(0, 1)
 		}
 		result := values[0]
 		for _, value := range values[1:] {
@@ -647,9 +670,9 @@ func exactMathCall(name string, arguments []ast.Node, expression string, literal
 				result = value
 			}
 		}
-		return result, allKnown, nil
+		return result
 	}
-	return nil, false, nil
+	return nil
 }
 
 func exactMathFloor(value *big.Rat) *big.Rat {
@@ -687,30 +710,30 @@ func exactMathRound(value *big.Rat) *big.Rat {
 
 // exactMathSqrt knows perfect squares, including rational ones. Any other root
 // remains unknown and is handled by the large-sum guard or ordinary evaluation.
-func exactMathSqrt(value *big.Rat) (*big.Rat, bool, error) {
+func exactMathSqrt(value *big.Rat) *big.Rat {
 	if value.Sign() < 0 {
-		return nil, false, nil
+		return nil
 	}
 	numerator, denominator := new(big.Int).Sqrt(value.Num()), new(big.Int).Sqrt(value.Denom())
 	if new(big.Int).Mul(numerator, numerator).Cmp(value.Num()) != 0 ||
 		new(big.Int).Mul(denominator, denominator).Cmp(value.Denom()) != 0 {
-		return nil, false, nil
+		return nil
 	}
-	return new(big.Rat).SetFrac(numerator, denominator), true, nil
+	return new(big.Rat).SetFrac(numerator, denominator)
 }
 
 // exactMathPower computes only a bounded integer exponent. Anything else stays
 // unknown to the conservative guard and to expr's ordinary float64 evaluation.
-func exactMathPower(base, exponent *big.Rat) (*big.Rat, bool, error) {
+func exactMathPower(base, exponent *big.Rat) *big.Rat {
 	if !exponent.IsInt() || !exponent.Num().IsInt64() {
-		return nil, false, nil
+		return nil
 	}
 	power := exponent.Num().Int64()
 	if power < -mathMaxExactPowerBits || power > mathMaxExactPowerBits || (power < 0 && base.Sign() == 0) {
-		return nil, false, nil
+		return nil
 	}
 	if power == 0 {
-		return big.NewRat(1, 1), true, nil
+		return big.NewRat(1, 1)
 	}
 	absolute := power
 	if absolute < 0 {
@@ -721,7 +744,7 @@ func exactMathPower(base, exponent *big.Rat) (*big.Rat, bool, error) {
 	if power < 0 {
 		numerator, denominator = denominator, numerator
 	}
-	return new(big.Rat).SetFrac(numerator, denominator), true, nil
+	return new(big.Rat).SetFrac(numerator, denominator)
 }
 
 func exactMathOperandIsLarge(value *big.Rat) bool {
