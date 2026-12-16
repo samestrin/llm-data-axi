@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -90,5 +92,51 @@ func TestYAMLWriteThroughASequenceAliasChangesOnlyTheNamedAlias(t *testing.T) {
 				t.Errorf("get xs.0: output %q, want xs.0: 1; the write reached the anchor the caller did not name", got)
 			}
 		})
+	}
+}
+
+// Defends the YAML write fallback against exponential alias DAG expansion. A
+// tiny source document can otherwise require 2^18 container copies here and
+// 2^40 with only a few more lines. Both set and multiset must refuse the write
+// at the documented budget and leave the original file untouched.
+func TestYAMLWriteRefusesExcessiveAliasExpansion(t *testing.T) {
+	for _, shape := range []string{"sequence", "mapping"} {
+		var doc strings.Builder
+		if shape == "sequence" {
+			doc.WriteString("a1: &a1 [_]\n")
+			for level := 2; level <= 18; level++ {
+				fmt.Fprintf(&doc, "a%d: &a%d [*a%d, *a%d]\n", level, level, level-1, level-1)
+			}
+		} else {
+			doc.WriteString("a1: &a1 {v: _}\n")
+			for level := 2; level <= 18; level++ {
+				fmt.Fprintf(&doc, "a%d: &a%d {l: *a%d, r: *a%d}\n", level, level, level-1, level-1)
+			}
+		}
+		doc.WriteString("a: 1\n")
+		original := doc.String()
+
+		for _, command := range []string{"set", "multiset"} {
+			t.Run(shape+"/"+command, func(t *testing.T) {
+				file := createTestYAML(t, t.TempDir(), original)
+				code, stdout, stderr := runCLI(t, "yaml", command, "--file", file, "a.b", "x", "--json")
+				if code != 1 {
+					t.Fatalf("exit %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+				}
+				if !strings.Contains(stdout+stderr, "alias expansion exceeds 100000 containers") {
+					t.Errorf("error does not name the expansion budget: %q%q", stdout, stderr)
+				}
+				if strings.Contains(stdout, `"status":"ok"`) {
+					t.Errorf("refused write reported success: %q", stdout)
+				}
+				contents, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(contents) != original {
+					t.Errorf("refused write changed the file\ngot:\n%s\nwant:\n%s", contents, original)
+				}
+			})
+		}
 	}
 }

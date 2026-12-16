@@ -225,8 +225,12 @@ func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
 			// The library lets a pattern containing a slash match under any
 			// prefix, and lets a single star cross deeper slashes. Git anchors
 			// these patterns to the rule's directory and gives ** alone that
-			// recursive meaning, so apply the segment matcher to file paths.
-			if !isDir && strings.Contains(line, "/") && !ignoreGlobMatch(line, filepath.ToSlash(relPath)) {
+			// recursive meaning, for directory-only rules as well as files.
+			globPattern := line
+			if isDir {
+				globPattern = strings.TrimSuffix(globPattern, "/")
+			}
+			if strings.Contains(globPattern, "/") && !ignoreGlobMatch(globPattern, filepath.ToSlash(relPath)) {
 				continue
 			}
 			lineNumber = rule.lineNo
