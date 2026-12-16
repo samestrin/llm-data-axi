@@ -534,6 +534,11 @@ func exactMathOperand(node ast.Node, expression string, literals map[string]*big
 		}
 		return value, known, nil
 	case *ast.BinaryNode:
+		if n.Operator == "^" {
+			// exactInteger took integer powers; what is left, such as 2.0^53,
+			// expr evaluates with math.Pow, the same as the pow helper.
+			return exactMathCall("pow", []ast.Node{n.Left, n.Right}, expression, literals)
+		}
 		left, leftKnown, err := exactMathOperand(n.Left, expression, literals)
 		if err != nil || left == nil {
 			return nil, false, err
