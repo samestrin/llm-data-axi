@@ -197,6 +197,26 @@ func TestYAMLGetBlockScalarContent(t *testing.T) {
 	}
 }
 
+// Defends block scalar chomping at EOF: adding a parser-workaround newline to
+// the document must not become content the source file did not contain.
+func TestYAMLGetBlockScalarWithoutFinalNewline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "literal", content: "value: |\n  text"},
+		{name: "folded", content: "value: >\n  text"},
+		{name: "tagged", content: "value: !!str |\n  text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			if got, want := runYAMLScalar(t, file, "--json"), `{"key":"value","value":"text"}`+"\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // Defends aliases and YAML merge keys against returning alias punctuation or
 // dropping merged values. Explicit keys win regardless of where the merge sits.
 func TestYAMLGetAliasesAndMergeKeys(t *testing.T) {

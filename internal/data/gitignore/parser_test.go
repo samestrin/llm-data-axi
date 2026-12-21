@@ -544,3 +544,24 @@ func TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories(t *testing.T) {
 		t.Errorf("EnterDir(build) read the .gitignore of an ignored directory: %v", err)
 	}
 }
+
+// Defends explicitly named ignored roots: startup loads only rules through the
+// first ignored ancestor, never .gitignore entries below that boundary.
+func TestNewParserDoesNotReadBelowIgnoredAncestor(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "build/\n")
+	if err := os.MkdirAll(filepath.Join(root, "build", ".gitignore"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "build", "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	parser, err := NewParser(filepath.Join(root, "build", "sub"))
+	if err != nil {
+		t.Fatalf("NewParser below an ignored ancestor: %v", err)
+	}
+	if !parser.IsIgnored(filepath.Join(root, "build", "sub", "file.txt")) {
+		t.Error("file below the ignored ancestor must remain ignored")
+	}
+}
