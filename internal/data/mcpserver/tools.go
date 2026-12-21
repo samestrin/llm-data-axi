@@ -576,7 +576,7 @@ func GetToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        ToolPrefix + "math",
-			Description: "Evaluate mathematical expressions safely. Supports basic arithmetic, functions (sin, cos, sqrt, etc.), and variables.",
+			Description: "Evaluate mathematical expressions safely. Supports numbers, + - * / % ** (power), and abs, round, min, max, floor, ceil, sqrt, pow. Variables and other functions are not supported.",
 			InputSchema: json.RawMessage(`{
 						"type": "object",
 						"properties": {
