@@ -60,7 +60,10 @@ func NewParser(rootPath string) (*Parser, error) {
 		}
 	}
 
-	for _, dir := range directories {
+	for i, dir := range directories {
+		if i > 0 && parser.IsIgnored(dir) {
+			break
+		}
 		if err := parser.LoadDir(dir); err != nil {
 			return nil, err
 		}
@@ -83,6 +86,50 @@ func findRepositoryRoot(searchedPath string) (string, error) {
 			return searchedPath, nil
 		}
 	}
+}
+
+func normalizeGitGlob(line string) string {
+	return normalizeGitGlobSyntax(line, true)
+}
+
+func normalizeGitGlobForPath(line string) string {
+	return normalizeGitGlobSyntax(line, false)
+}
+
+func normalizeGitGlobSyntax(line string, library bool) string {
+	var normalized strings.Builder
+	normalized.Grow(len(line))
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			if library && i+1 < len(line) && line[i+1] == '?' {
+				i++
+				normalized.WriteByte(line[i])
+				continue
+			}
+			normalized.WriteByte(line[i])
+			if i+1 < len(line) {
+				i++
+				normalized.WriteByte(line[i])
+			}
+		case '?':
+			if library {
+				// go-gitignore quotes ?, while Git gives it single-character meaning.
+				normalized.WriteString("[^/]")
+			} else {
+				normalized.WriteByte(line[i])
+			}
+		case '[':
+			normalized.WriteByte(line[i])
+			if i+1 < len(line) && line[i+1] == '!' {
+				i++
+				normalized.WriteByte('^')
+			}
+		default:
+			normalized.WriteByte(line[i])
+		}
+	}
+	return normalized.String()
 }
 
 // LoadDir adds the ignore rules in dir, with deeper rules taking precedence.
@@ -118,8 +165,10 @@ func (p *Parser) LoadDir(dir string) error {
 			lines[i] = strings.TrimPrefix(trimmed, "!")
 			negated = true
 		}
+		pathLine := normalizeGitGlobForPath(lines[i])
+		lines[i] = normalizeGitGlob(lines[i])
 		rules[i] = ignoreRule{
-			line:       lines[i],
+			line:       pathLine,
 			lineNo:     i + 1,
 			negated:    negated,
 			dirMatcher: ignore.CompileIgnoreLines(lines[i]),

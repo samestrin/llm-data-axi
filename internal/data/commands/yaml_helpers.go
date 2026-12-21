@@ -115,6 +115,29 @@ func validateKeyPath(key string) error {
 	return nil
 }
 
+var yamlBareTagEOFRE = regexp.MustCompile(`!![^\s]+\s*$`)
+
+type yamlLastNodeVisitor struct {
+	last ast.Node
+}
+
+func (v *yamlLastNodeVisitor) Visit(node ast.Node) ast.Visitor {
+	if node != nil {
+		v.last = node
+	}
+	return v
+}
+
+func yamlNeedsEOFTerminator(content []byte, node ast.Node) bool {
+	if !yamlBareTagEOFRE.Match(content) {
+		return false
+	}
+	visitor := &yamlLastNodeVisitor{}
+	ast.Walk(visitor, node)
+	_, isNull := visitor.last.(*ast.NullNode)
+	return isNull
+}
+
 // readYAMLAsMap reads a YAML file and returns it as a nested map. Scalar
 // values come from the source token rather than YAML's typed decode so get
 // can report the spelling that is actually in the file.
@@ -123,16 +146,19 @@ func readYAMLAsMap(filePath string) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	// goccy drops a bare tag at EOF when the file has no line ending. Parsing
-	// the equivalent line-terminated document retains its implicit null node,
-	// which !!bool and !!float refuse and !!str reads as an empty string.
-	if len(content) > 0 && !bytes.HasSuffix(content, []byte("\n")) {
-		content = append(content, '\n')
-	}
 
 	file, err := parser.ParseBytes(content, 0)
 	if err != nil {
 		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	// goccy drops a bare tag at EOF when the file has no line ending. Reparse
+	// only that shape with a terminator; adding it to a block scalar would
+	// change the scalar's value.
+	if len(content) > 0 && !bytes.HasSuffix(content, []byte("\n")) && len(file.Docs) > 0 && file.Docs[0].Body != nil && yamlNeedsEOFTerminator(content, file.Docs[0].Body) {
+		file, err = parser.ParseBytes(append(content, '\n'), 0)
+		if err != nil {
+			return nil, fmt.Errorf("invalid YAML: %w", err)
+		}
 	}
 	if len(file.Docs) == 0 || file.Docs[0].Body == nil {
 		return make(map[string]interface{}), nil

@@ -545,6 +545,34 @@ func TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories(t *testing.T) {
 	}
 }
 
+// Defends the two syntax translations independently: go-gitignore needs ? in
+// regexp form and drops the escape before a literal ?, while path.Match must
+// retain the original single-character and escaped spellings.
+func TestNormalizeGitGlobSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		input    string
+		library  string
+		pathForm string
+	}{
+		{name: "plain", input: "file.txt", library: "file.txt", pathForm: "file.txt"},
+		{name: "question mark", input: "file?.txt", library: "file[^/].txt", pathForm: "file?.txt"},
+		{name: "negated class", input: "file[!a].txt", library: "file[^a].txt", pathForm: "file[^a].txt"},
+		{name: "escaped question mark", input: `file\?.txt`, library: "file?.txt", pathForm: `file\?.txt`},
+		{name: "escaped star", input: `file\*.txt`, library: `file\*.txt`, pathForm: `file\*.txt`},
+		{name: "trailing backslash", input: `file\`, library: `file\`, pathForm: `file\`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeGitGlob(tc.input); got != tc.library {
+				t.Errorf("library form = %q, want %q", got, tc.library)
+			}
+			if got := normalizeGitGlobForPath(tc.input); got != tc.pathForm {
+				t.Errorf("path.Match form = %q, want %q", got, tc.pathForm)
+			}
+		})
+	}
+}
+
 // Defends explicitly named ignored roots: startup loads only rules through the
 // first ignored ancestor, never .gitignore entries below that boundary.
 func TestNewParserDoesNotReadBelowIgnoredAncestor(t *testing.T) {

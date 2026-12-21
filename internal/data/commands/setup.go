@@ -565,11 +565,12 @@ func planCodexUninstall(dir string) ([]setupUninstallPlan, error) {
 	configPlan := setupUninstallPlan{rel: configRel, action: "unchanged"}
 	var decoded map[string]any
 	if config != nil {
-		if _, err := toml.Decode(string(config), &decoded); err == nil {
-			if features, ok := decoded["features"].(map[string]any); ok && features["hooks"] == true {
-				configPlan.action = "skipped"
-				configPlan.reason = "features.hooks has unknown ownership; retained"
-			}
+		if _, err := toml.Decode(string(config), &decoded); err != nil {
+			return nil, fmt.Errorf("%s is not valid TOML: %w; refusing to uninstall", filepath.Join(dir, configRel), err)
+		}
+		if features, ok := decoded["features"].(map[string]any); ok && features["hooks"] == true {
+			configPlan.action = "skipped"
+			configPlan.reason = "features.hooks has unknown ownership; retained"
 		}
 	}
 	plans = append(plans, configPlan)

@@ -669,6 +669,7 @@ func TestGitignoreGitWildcardSyntax(t *testing.T) {
 		{name: "negated class", patterns: "sub/[!a].txt\n", files: []string{"sub/a.txt", "sub/b.txt"}, visible: []string{"sub/a.txt"}},
 		{name: "question mark with slash", patterns: "sub/file?.txt\n", files: []string{"sub/file1.txt", "sub/file12.txt"}, visible: []string{"sub/file12.txt"}},
 		{name: "question mark basename", patterns: "file?.txt\n", files: []string{"file1.txt", "file12.txt"}, visible: []string{"file12.txt"}},
+		{name: "escaped question mark", patterns: "sub/file\\?.txt\n", files: []string{"sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
 		{name: "ordinary class control", patterns: "sub/[ab].txt\n", files: []string{"sub/a.txt", "sub/c.txt"}, visible: []string{"sub/c.txt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
