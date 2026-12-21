@@ -113,6 +113,21 @@ func TestEveryToolHasAUsefulDescription(t *testing.T) {
 	}
 }
 
+// Defends the MCP math contract against advertising variables or functions the
+// CLI refuses: clients must see the complete arithmetic-only helper set.
+func TestMathDescriptionMatchesSupportedExpressions(t *testing.T) {
+	const want = "Evaluate mathematical expressions safely. Supports numbers, + - * / % ** (power), and abs, round, min, max, floor, ceil, sqrt, pow. Variables and other functions are not supported."
+	for _, tool := range GetToolDefinitions() {
+		if tool.Name == ToolPrefix+"math" {
+			if tool.Description != want {
+				t.Errorf("math description = %q, want %q", tool.Description, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no math tool")
+}
+
 // Defends the path resolution contract advertised to MCP clients: the server
 // runs the CLI without changing its working directory, so relative paths are
 // based there rather than in the client's workspace or the CLI binary's folder.
