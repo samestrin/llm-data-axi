@@ -560,6 +560,8 @@ func TestNormalizeGitGlobSyntax(t *testing.T) {
 		{name: "negated class", input: "file[!a].txt", library: "file[^a].txt", pathForm: "file[^a].txt"},
 		{name: "question mark class", input: "file[?].txt", library: "file[?].txt", pathForm: "file[?].txt"},
 		{name: "question mark in class", input: "file[a?].txt", library: "file[a?].txt", pathForm: "file[a?].txt"},
+		{name: "question mark after class", input: "file[?]?.txt", library: "file[?][^/].txt", pathForm: "file[?]?.txt"},
+		{name: "nested negation opener", input: "file[a[!b].txt", library: "file[a[!b].txt", pathForm: "file[a[!b].txt"},
 		{name: "negated question mark class", input: "file[!?].txt", library: "file[^?].txt", pathForm: "file[^?].txt"},
 		{name: "escaped question mark", input: `file\?.txt`, library: "file?.txt", pathForm: `file\?.txt`},
 		{name: "escaped star", input: `file\*.txt`, library: `file\*.txt`, pathForm: `file\*.txt`},

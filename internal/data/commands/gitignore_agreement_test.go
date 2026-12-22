@@ -672,6 +672,8 @@ func TestGitignoreGitWildcardSyntax(t *testing.T) {
 		{name: "escaped question mark", patterns: "sub/file\\?.txt\n", files: []string{"sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
 		{name: "question mark class", patterns: "sub/file[?].txt\n", files: []string{"sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
 		{name: "question mark in class", patterns: "sub/file[a?].txt\n", files: []string{"sub/filea.txt", "sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark after class", patterns: "sub/file[a?]?.txt\n", files: []string{"sub/file?a.txt", "sub/fileaa.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark after range", patterns: "sub/file[0-9]?.txt\n", files: []string{"sub/file1a.txt", "sub/file1.txt", "sub/filea.txt"}, visible: []string{"sub/file1.txt", "sub/filea.txt"}},
 		{name: "negated question mark class", patterns: "sub/file[!?].txt\n", files: []string{"sub/filea.txt", "sub/file?.txt"}, visible: []string{"sub/file?.txt"}},
 		{name: "ordinary class control", patterns: "sub/[ab].txt\n", files: []string{"sub/a.txt", "sub/c.txt"}, visible: []string{"sub/c.txt"}},
 	} {
