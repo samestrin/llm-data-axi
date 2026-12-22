@@ -544,3 +544,55 @@ func TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories(t *testing.T) {
 		t.Errorf("EnterDir(build) read the .gitignore of an ignored directory: %v", err)
 	}
 }
+
+// Defends the two syntax translations independently: go-gitignore needs ? in
+// regexp form and drops the escape before a literal ?, while path.Match must
+// retain the original single-character and escaped spellings.
+func TestNormalizeGitGlobSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		input    string
+		library  string
+		pathForm string
+	}{
+		{name: "plain", input: "file.txt", library: "file.txt", pathForm: "file.txt"},
+		{name: "question mark", input: "file?.txt", library: "file[^/].txt", pathForm: "file?.txt"},
+		{name: "negated class", input: "file[!a].txt", library: "file[^a].txt", pathForm: "file[^a].txt"},
+		{name: "question mark class", input: "file[?].txt", library: "file[?].txt", pathForm: "file[?].txt"},
+		{name: "question mark in class", input: "file[a?].txt", library: "file[a?].txt", pathForm: "file[a?].txt"},
+		{name: "negated question mark class", input: "file[!?].txt", library: "file[^?].txt", pathForm: "file[^?].txt"},
+		{name: "escaped question mark", input: `file\?.txt`, library: "file?.txt", pathForm: `file\?.txt`},
+		{name: "escaped star", input: `file\*.txt`, library: `file\*.txt`, pathForm: `file\*.txt`},
+		{name: "trailing backslash", input: `file\`, library: `file\`, pathForm: `file\`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeGitGlob(tc.input); got != tc.library {
+				t.Errorf("library form = %q, want %q", got, tc.library)
+			}
+			if got := normalizeGitGlobForPath(tc.input); got != tc.pathForm {
+				t.Errorf("path.Match form = %q, want %q", got, tc.pathForm)
+			}
+		})
+	}
+}
+
+// Defends explicitly named ignored roots: startup loads only rules through the
+// first ignored ancestor, never .gitignore entries below that boundary.
+func TestNewParserDoesNotReadBelowIgnoredAncestor(t *testing.T) {
+	root := newFixtureRepository(t)
+	writeFixtureFile(t, root, ".gitignore", "build/\n")
+	if err := os.MkdirAll(filepath.Join(root, "build", ".gitignore"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "build", "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	parser, err := NewParser(filepath.Join(root, "build", "sub"))
+	if err != nil {
+		t.Fatalf("NewParser below an ignored ancestor: %v", err)
+	}
+	if !parser.IsIgnored(filepath.Join(root, "build", "sub", "file.txt")) {
+		t.Error("file below the ignored ancestor must remain ignored")
+	}
+}

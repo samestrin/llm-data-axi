@@ -1186,6 +1186,25 @@ func TestSetupUninstallMissingCodexConfigIsUnchanged(t *testing.T) {
 	t.Errorf("uninstall result omits absent config.toml: %+v", res.Files)
 }
 
+// Defends truthful uninstall planning: malformed Codex TOML is an inspection
+// failure, not a confirmed unchanged file and a successful no-op.
+func TestSetupUninstallRejectsMalformedCodexConfig(t *testing.T) {
+	project, _ := setupEnv(t)
+	config := codexConfigPath(project)
+	writeProjectFile(t, config, "features = [\n")
+
+	out, err := runSetupCmd(t, "--path", project, "--target", "codex", "--uninstall", "--json")
+	if err == nil {
+		t.Fatalf("malformed config.toml returned success: %s", out)
+	}
+	if !strings.Contains(err.Error(), "not valid TOML") || !strings.Contains(err.Error(), config) {
+		t.Errorf("error does not name the malformed config and its parse failure: %v", err)
+	}
+	if got := string(readFile(t, config)); got != "features = [\n" {
+		t.Errorf("malformed config.toml changed: %q", got)
+	}
+}
+
 // Defends entry-level ownership inside a shared hook group: uninstall removes
 // only setup's command, never the user's neighbouring command or its group,
 // and reports changed=true for the resulting settings rewrite.

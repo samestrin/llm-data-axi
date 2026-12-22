@@ -25,8 +25,9 @@ const renderScript = "../../docs/demo/render.sh"
 // itself is not installed; missing is the set of tools whose stubs are left
 // out, simulating a tool that is not on PATH.
 type stubDir struct {
-	dir    string
-	marker string
+	dir        string
+	marker     string
+	makeMarker string
 }
 
 // writeStub writes one executable stub.
@@ -50,7 +51,7 @@ func prepareStubs(t *testing.T, fcList []string, missing ...string) stubDir {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st := stubDir{dir: bin, marker: filepath.Join(dir, "vhs-was-called")}
+	st := stubDir{dir: bin, marker: filepath.Join(dir, "vhs-was-called"), makeMarker: filepath.Join(dir, "make-was-called")}
 	// The vhs stub records that it ran: the whole point of these tests is that
 	// a failing preflight never reaches it.
 	writeStub(t, bin, "vhs", "#!/bin/sh\necho \"vhs $*\" > \"$VHS_MARKER\"\nexit 0\n")
@@ -61,7 +62,7 @@ func prepareStubs(t *testing.T, fcList []string, missing ...string) stubDir {
 	// toolchain, and a real `make build` would fail there for a reason that
 	// has nothing to do with what these tests defend. Every preflight failure
 	// happens before make runs, so stubbing it changes nothing for them.
-	writeStub(t, bin, "make", "#!/bin/sh\nexit 0\n")
+	writeStub(t, bin, "make", "#!/bin/sh\necho \"make $*\" > \"$MAKE_MARKER\"\nexit 0\n")
 	if fcList != nil {
 		writeStub(t, bin, "fc-list", "#!/bin/sh\ncat <<'EOF'\n"+strings.Join(fcList, "\n")+"\nEOF\n")
 	}
@@ -103,6 +104,7 @@ func runRenderScript(t *testing.T, st stubDir) (string, error) {
 	cmd.Env = []string{
 		"PATH=" + st.dir + string(os.PathListSeparator) + tools,
 		"VHS_MARKER=" + st.marker,
+		"MAKE_MARKER=" + st.makeMarker,
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -224,6 +226,13 @@ func TestRenderScriptBuildsAndRunsVhsWhenEverythingIsPresent(t *testing.T) {
 	}
 	if !strings.Contains(string(marker), "docs/demo/llm-data.tape") {
 		t.Errorf("vhs was not run on the tape from the repository root:\n%s", marker)
+	}
+	makeCall, err := os.ReadFile(st.makeMarker)
+	if err != nil {
+		t.Fatalf("render.sh did not record its build step: %v", err)
+	}
+	if got, want := string(makeCall), "make build\n"; got != want {
+		t.Errorf("build invocation = %q, want %q", got, want)
 	}
 }
 
