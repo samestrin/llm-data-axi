@@ -99,6 +99,7 @@ func normalizeGitGlobForPath(line string) string {
 func normalizeGitGlobSyntax(line string, library bool) string {
 	var normalized strings.Builder
 	normalized.Grow(len(line))
+	inClass := false
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
 		case '\\':
@@ -113,7 +114,7 @@ func normalizeGitGlobSyntax(line string, library bool) string {
 				normalized.WriteByte(line[i])
 			}
 		case '?':
-			if library {
+			if library && !inClass {
 				// go-gitignore quotes ?, while Git gives it single-character meaning.
 				normalized.WriteString("[^/]")
 			} else {
@@ -121,10 +122,14 @@ func normalizeGitGlobSyntax(line string, library bool) string {
 			}
 		case '[':
 			normalized.WriteByte(line[i])
-			if i+1 < len(line) && line[i+1] == '!' {
+			if !inClass && i+1 < len(line) && line[i+1] == '!' {
 				i++
 				normalized.WriteByte('^')
 			}
+			inClass = true
+		case ']':
+			inClass = false
+			normalized.WriteByte(line[i])
 		default:
 			normalized.WriteByte(line[i])
 		}
