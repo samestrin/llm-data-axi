@@ -657,6 +657,69 @@ func TestGitignoreDirectoryRulesWithSlashesStayAnchored(t *testing.T) {
 	}
 }
 
+// Defends Git's wildcard syntax against go-gitignore's regexp translation:
+// ? matches one non-slash character and [!...] negates a character class.
+func TestGitignoreGitWildcardSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		patterns string
+		files    []string
+		visible  []string
+	}{
+		{name: "negated class", patterns: "sub/[!a].txt\n", files: []string{"sub/a.txt", "sub/b.txt"}, visible: []string{"sub/a.txt"}},
+		{name: "question mark with slash", patterns: "sub/file?.txt\n", files: []string{"sub/file1.txt", "sub/file12.txt"}, visible: []string{"sub/file12.txt"}},
+		{name: "question mark basename", patterns: "file?.txt\n", files: []string{"file1.txt", "file12.txt"}, visible: []string{"file12.txt"}},
+		{name: "escaped question mark", patterns: "sub/file\\?.txt\n", files: []string{"sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark class", patterns: "sub/file[?].txt\n", files: []string{"sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark in class", patterns: "sub/file[a?].txt\n", files: []string{"sub/filea.txt", "sub/file?.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark after class", patterns: "sub/file[a?]?.txt\n", files: []string{"sub/file?a.txt", "sub/fileaa.txt", "sub/file1.txt"}, visible: []string{"sub/file1.txt"}},
+		{name: "question mark after range", patterns: "sub/file[0-9]?.txt\n", files: []string{"sub/file1a.txt", "sub/file1.txt", "sub/filea.txt"}, visible: []string{"sub/file1.txt", "sub/filea.txt"}},
+		{name: "negated question mark class", patterns: "sub/file[!?].txt\n", files: []string{"sub/filea.txt", "sub/file?.txt"}, visible: []string{"sub/file?.txt"}},
+		{name: "ordinary class control", patterns: "sub/[ab].txt\n", files: []string{"sub/a.txt", "sub/c.txt"}, visible: []string{"sub/c.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDir(t)
+			if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(tc.patterns), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.files {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			ignored := gitIgnoredPaths(t, root, tc.files...)
+			for _, name := range tc.files {
+				wantIgnored := !slices.Contains(tc.visible, name)
+				if ignored[filepath.FromSlash(name)] != wantIgnored {
+					t.Fatalf("Git oracle: %s ignored=%v, want %v", name, ignored[filepath.FromSlash(name)], wantIgnored)
+				}
+			}
+
+			t.Chdir(root)
+			var got struct {
+				Matches []struct {
+					File string `json:"file"`
+				} `json:"matches"`
+			}
+			runJSON(t, &got, "grep", "needle", ".")
+			files := make([]string, len(got.Matches))
+			for i, match := range got.Matches {
+				files[i] = match.File
+			}
+			if !slices.Equal(sorted(files), sorted(tc.visible)) {
+				t.Errorf("grep files = %v, want Git's visible set %v", files, tc.visible)
+			}
+		})
+	}
+}
+
 // Defends the owner's warning decision for an explicitly named ignored root.
 // The ignore rule still wins and the result stays empty, but every command that
 // applies it says on stderr why the named path produced no content and how to
