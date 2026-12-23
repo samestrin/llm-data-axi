@@ -380,12 +380,13 @@ func yamlASTValueTracked(node ast.Node, t *yamlAnchorTracker) (interface{}, erro
 }
 
 // yamlMappingKeyString decodes a mapping key to the string the mapping is
-// keyed by. A plain string key keeps its source spelling, but a key written
-// in syntax the plain string branch cannot see — an explicit `?` key, a
-// tagged key such as `!!str "explicit"`, an anchored key, or an alias key
-// such as `? *a` — must be decoded to its YAML value the way the typed
-// decoder this reader replaced keyed its maps, or the mapping is stored
-// under its source text (`!!str "explicit"`, `? *a`) and `yaml get explicit`
+// keyed by. A plain string key keeps its source spelling, but every other
+// scalar key must be decoded to its YAML value the way the typed decoder this
+// reader replaced keyed its maps. Otherwise a plain `0x10` is stored under
+// that source text instead of `16`, while a key written in syntax the plain
+// string branch cannot see — an explicit `?` key, a tagged key such as
+// `!!str "explicit"`, an anchored key, or an alias key such as `? *a` — is
+// stored under its source text (`!!str "explicit"`, `? *a`) and `yaml get`
 // reports key-not-found for a document that defines the key.
 func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
 	switch n := node.(type) {
@@ -399,6 +400,8 @@ func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
 			return "", err
 		}
 		return yamlMappingKeyText(value, node)
+	case ast.ScalarNode:
+		return yamlMappingKeyText(n.GetValue(), node)
 	default:
 		return node.String(), nil
 	}
@@ -1267,6 +1270,19 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 	if err != nil {
 		return fmt.Errorf("invalid YAML: %w", err)
 	}
+	// Replacement and tree insertion do not otherwise decode the mapping, so
+	// validate it through the shared conversion before either path can write.
+	var decoded map[string]interface{}
+	if len(file.Docs) > 0 {
+		body := file.Docs[0].Body
+		if _, commentOnly := body.(*ast.CommentGroupNode); body != nil && !commentOnly {
+			value, err := yamlASTValue(body)
+			if err != nil {
+				return fmt.Errorf("invalid YAML: %w", err)
+			}
+			decoded, _ = value.(map[string]interface{})
+		}
+	}
 
 	// Check if path contains negative indices - if so, we need to resolve them first
 	// since the yaml library doesn't support negative indices
@@ -1314,10 +1330,14 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 		return writeYAMLFileRaw(filePath, []byte(file.String()))
 	}
 
-	// Path doesn't exist. Insert it into the syntax tree as well, so that
-	// creating a key keeps the file intact the way replacing one already does.
-	if handled, insertErr := insertKeyPreservingComments(filePath, file, dotPath, value); handled {
-		return insertErr
+	// Path doesn't exist in the source tree. Insert it there when the decoded
+	// mapping does not contain it either; otherwise the source spelling differs
+	// from the decoded key and insertion would create a duplicate.
+	_, decodedPathExists := getValueAtPath(decoded, dotPath)
+	if !decodedPathExists {
+		if handled, insertErr := insertKeyPreservingComments(filePath, file, dotPath, value); handled {
+			return insertErr
+		}
 	}
 
 	// Fall back to the map-based approach for shapes the tree insert cannot
@@ -1583,6 +1603,14 @@ func setValuesPreservingComments(filePath string, keys []string, values []interf
 			continue
 		}
 
+		if data == nil {
+			if data, err = readYAMLAsMap(filePath); err != nil {
+				return false, nil
+			}
+		}
+		if _, decodedPathExists := getValueAtPath(data, key); decodedPathExists {
+			return false, nil
+		}
 		if !mergeKeyIntoAST(file, key, values[i]) {
 			return false, nil
 		}
