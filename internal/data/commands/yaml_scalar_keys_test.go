@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 // Defends decoded scalar-key lookup without changing the source-spelling
@@ -101,6 +103,42 @@ func TestYAMLReadersRejectDecodedScalarKeyCollisions(t *testing.T) {
 						t.Errorf("%v: file changed to %q despite the duplicate-key refusal", args, after)
 					}
 				})
+			}
+		})
+	}
+}
+
+// Defends writes through a decoded key. The syntax tree contains only 0x10,
+// so inserting the caller's key 16 would create the very collision the reader
+// rejects; the write must instead update the one decoded mapping entry.
+func TestYAMLWritesThroughDecodedScalarKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(string) []string
+	}{
+		{name: "set", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "16", "updated"}
+		}},
+		{name: "multiset", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "16", "updated"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "0x10: 0x1F\n")
+			code, stdout, stderr := runCLI(t, tc.args(file)...)
+			if code != 0 {
+				t.Fatalf("write through decoded key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			content, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]interface{}
+			if err := yaml.Unmarshal(content, &decoded); err != nil {
+				t.Fatalf("write left an ambiguous mapping: %v; content %q", err, content)
+			}
+			if len(decoded) != 1 || decoded["16"] != "updated" {
+				t.Errorf("decoded mapping = %#v, want only key 16 with updated value", decoded)
 			}
 		})
 	}
