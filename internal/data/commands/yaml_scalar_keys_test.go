@@ -1,0 +1,132 @@
+package commands
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+// Defends decoded scalar-key lookup without changing the source-spelling
+// contract for values. A plain hexadecimal key was stored as "0x10", although
+// the typed decoder keyed it as "16", so reading the key the decoded mapping
+// actually contains reported key-not-found.
+func TestYAMLPlainNumericKeysUseDecodedLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		key     string
+		want    string
+	}{
+		{name: "hexadecimal key and numeric value", content: "0x10: 0x1F\n", key: "16", want: `{"key":"16","value":"0x1F"}` + "\n"},
+		{name: "leading-zero key and decimal value", content: "01: 1.0\n", key: "1", want: `{"key":"1","value":1.0}` + "\n"},
+		{name: "integral float key and hexadecimal value", content: "1.0: 0x10\n", key: "1", want: `{"key":"1","value":"0x10"}` + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			code, stdout, stderr := runCLI(t, "yaml", "get", "--file", file, tc.key, "--json")
+			if code != 0 || stderr != "" || stdout != tc.want {
+				t.Errorf("get %s: exit %d, stdout %q, stderr %q; want exit 0 and %q", tc.key, code, stdout, stderr, tc.want)
+			}
+		})
+	}
+}
+
+// Defends duplicate detection after scalar keys decode. These pairs are the
+// same key to the typed decoder in either source order; accepting either one
+// leaves two source spellings that can silently disagree with typed lookup.
+func TestYAMLReadersRejectDecodedScalarKeyCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		key     string
+	}{
+		{name: "decimal then hexadecimal", content: "16: decimal\n0x10: hex\n", key: "16"},
+		{name: "hexadecimal then decimal", content: "0x10: hex\n16: decimal\n", key: "16"},
+		{name: "leading zero then decimal", content: "01: octal\n1: decimal\n", key: "1"},
+		{name: "decimal then leading zero", content: "1: decimal\n01: octal\n", key: "1"},
+		{name: "integral float then integer", content: "1.0: float\n1: integer\n", key: "1"},
+		{name: "integer then integral float", content: "1: integer\n1.0: float\n", key: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, consumer := range []struct {
+				name string
+				args func(string) []string
+			}{
+				{name: "get", args: func(file string) []string {
+					return []string{"yaml", "get", "--file", file, tc.key}
+				}},
+				{name: "multiget", args: func(file string) []string {
+					return []string{"yaml", "multiget", "--file", file, tc.key}
+				}},
+				{name: "set dry run", args: func(file string) []string {
+					return []string{"yaml", "set", "--file", file, tc.key, "replacement", "--dry-run"}
+				}},
+				{name: "set map write", args: func(file string) []string {
+					return []string{"yaml", "set", "--file", file, "new.nested", "replacement"}
+				}},
+				{name: "multiset dry run", args: func(file string) []string {
+					return []string{"yaml", "multiset", "--file", file, tc.key, "replacement", "--dry-run"}
+				}},
+				{name: "multiset map write", args: func(file string) []string {
+					return []string{"yaml", "multiset", "--file", file, "new.nested", "replacement"}
+				}},
+			} {
+				t.Run(consumer.name, func(t *testing.T) {
+					file := createTestYAML(t, t.TempDir(), tc.content)
+					args := append(consumer.args(file), "--json")
+					code, stdout, stderr := runCLI(t, args...)
+					if code != 1 {
+						t.Errorf("%v: exit %d, want 1; stdout %q, stderr %q", args, code, stdout, stderr)
+					}
+					if stderr != "" {
+						t.Errorf("%v: stderr = %q, want the structured refusal on stdout", args, stderr)
+					}
+					var payload struct {
+						Error   bool   `json:"error"`
+						Message string `json:"message"`
+					}
+					if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+						t.Fatalf("%v: refusal is not JSON: %v; stdout %q", args, err, stdout)
+					}
+					wantMessage := `mapping key "` + tc.key + `" already defined`
+					if !payload.Error || !strings.Contains(payload.Message, wantMessage) {
+						t.Errorf("%v: refusal = %+v, want error true and message containing %q", args, payload, wantMessage)
+					}
+					after, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(after) != tc.content {
+						t.Errorf("%v: file changed to %q despite the duplicate-key refusal", args, after)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Defends numeric normalization against over-refusal and against applying the
+// value decoder's exponent formatting to keys. goccy's typed decoder keeps an
+// exponent key's source spelling, so 1e3 and 1000 are distinct; hexadecimal 16
+// and decimal 17 are distinct too.
+func TestYAMLDecodedScalarKeysKeepDistinctMappings(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "0x10: hex\n17: decimal\n1e3: exponent\n1000: thousand\n")
+	for _, tc := range []struct {
+		key  string
+		want string
+	}{
+		{key: "16", want: `"hex"`},
+		{key: "17", want: `"decimal"`},
+		{key: "1e3", want: `"exponent"`},
+		{key: "1000", want: `"thousand"`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, "yaml", "get", "--file", file, tc.key, "--json")
+			want := `{"key":` + strconvQuote(tc.key) + `,"value":` + tc.want + "}\n"
+			if code != 0 || stderr != "" || stdout != want {
+				t.Errorf("get %s: exit %d, stdout %q, stderr %q; want exit 0 and %q", tc.key, code, stdout, stderr, want)
+			}
+		})
+	}
+}
