@@ -49,6 +49,10 @@ func TestYAMLReadersRejectDecodedScalarKeyCollisions(t *testing.T) {
 		{name: "decimal then leading zero", content: "1: decimal\n01: octal\n", key: "1"},
 		{name: "integral float then integer", content: "1.0: float\n1: integer\n", key: "1"},
 		{name: "integer then integral float", content: "1: integer\n1.0: float\n", key: "1"},
+		{name: "anchored hexadecimal then decimal", content: "? &k 0x10\n: anchored\n16: plain\n", key: "16"},
+		{name: "decimal then anchored hexadecimal", content: "16: plain\n? &k 0x10\n: anchored\n", key: "16"},
+		{name: "aliased hexadecimal then decimal", content: "anchor: &k 0x10\n? *k\n: aliased\n16: plain\n", key: "16"},
+		{name: "decimal then aliased hexadecimal", content: "anchor: &k 0x10\n16: plain\n? *k\n: aliased\n", key: "16"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, consumer := range []struct {
@@ -164,6 +168,68 @@ func TestYAMLDecodedScalarKeysKeepDistinctMappings(t *testing.T) {
 			want := `{"key":` + strconvQuote(tc.key) + `,"value":` + tc.want + "}\n"
 			if code != 0 || stderr != "" || stdout != want {
 				t.Errorf("get %s: exit %d, stdout %q, stderr %q; want exit 0 and %q", tc.key, code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// Defends wrapped scalar keys against the value reader's source-spelling
+// contract. Anchors and aliases must key a hexadecimal scalar by its typed
+// value, just as the direct scalar and the typed YAML decoder do.
+func TestYAMLWrappedNumericKeysUseDecodedLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "anchored hexadecimal", content: "? &k 0x10\n: value\n"},
+		{name: "aliased hexadecimal", content: "anchor: &k 0x10\n? *k\n: value\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			code, stdout, stderr := runCLI(t, "yaml", "get", "--file", file, "16", "--json")
+			want := `{"key":"16","value":"value"}` + "\n"
+			if code != 0 || stderr != "" || stdout != want {
+				t.Errorf("get 16: exit %d, stdout %q, stderr %q; want exit 0 and %q", code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// Defends nested writes against a decoded ancestor/source-key mismatch. The
+// leaf does not exist yet, but its decoded parent does: inserting into the
+// source tree under 16 beside 0x10 would report success on an unreadable file.
+func TestYAMLWritesThroughDecodedScalarAncestors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(string) []string
+	}{
+		{name: "set", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "16.child", "updated"}
+		}},
+		{name: "multiset", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "16.child", "updated"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "0x10:\n  a: 1\n")
+			code, stdout, stderr := runCLI(t, tc.args(file)...)
+			if code != 0 {
+				t.Fatalf("write through decoded ancestor: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			content, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]interface{}
+			if err := yaml.Unmarshal(content, &decoded); err != nil {
+				t.Fatalf("write left an ambiguous mapping: %v; content %q", err, content)
+			}
+			if len(decoded) != 1 {
+				t.Fatalf("decoded mapping = %#v, want only key 16", decoded)
+			}
+			parent, ok := decoded["16"].(map[string]interface{})
+			if !ok || len(parent) != 2 || parent["child"] != "updated" || parent["a"] == nil {
+				t.Errorf("decoded parent = %#v, want existing a and child updated under key 16", decoded["16"])
 			}
 		})
 	}
