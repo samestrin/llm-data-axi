@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/parser"
 )
 
 // Defends decoded scalar-key lookup without changing the source-spelling
@@ -53,6 +54,8 @@ func TestYAMLReadersRejectDecodedScalarKeyCollisions(t *testing.T) {
 		{name: "decimal then anchored hexadecimal", content: "16: plain\n? &k 0x10\n: anchored\n", key: "16"},
 		{name: "aliased hexadecimal then decimal", content: "anchor: &k 0x10\n? *k\n: aliased\n16: plain\n", key: "16"},
 		{name: "decimal then aliased hexadecimal", content: "anchor: &k 0x10\n16: plain\n? *k\n: aliased\n", key: "16"},
+		{name: "literal then quoted content", content: "? |\n  foo\n: literal\n\"foo\\n\": quoted\n", key: "foo\n"},
+		{name: "quoted content then literal", content: "\"foo\\n\": quoted\n? |\n  foo\n: literal\n", key: "foo\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, consumer := range []struct {
@@ -95,7 +98,7 @@ func TestYAMLReadersRejectDecodedScalarKeyCollisions(t *testing.T) {
 					if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 						t.Fatalf("%v: refusal is not JSON: %v; stdout %q", args, err, stdout)
 					}
-					wantMessage := `mapping key "` + tc.key + `" already defined`
+					wantMessage := "mapping key " + strconvQuote(tc.key) + " already defined"
 					if !payload.Error || !strings.Contains(payload.Message, wantMessage) {
 						t.Errorf("%v: refusal = %+v, want error true and message containing %q", args, payload, wantMessage)
 					}
@@ -230,6 +233,123 @@ func TestYAMLWritesThroughDecodedScalarAncestors(t *testing.T) {
 			parent, ok := decoded["16"].(map[string]interface{})
 			if !ok || len(parent) != 2 || parent["child"] != "updated" || parent["a"] == nil {
 				t.Errorf("decoded parent = %#v, want existing a and child updated under key 16", decoded["16"])
+			}
+		})
+	}
+}
+
+// Defends block scalar mapping keys against their AST source representation.
+// LiteralNode is a ScalarNode, but GetValue includes the block marker and
+// indentation; a mapping key is the decoded content, including wrapped keys.
+func TestYAMLBlockScalarKeysUseDecodedContent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "literal", content: "? |\n  foo\n: value\n"},
+		{name: "folded", content: "? >\n  foo\n: value\n"},
+		{name: "anchored literal", content: "? &k |\n  foo\n: value\n"},
+		{name: "aliased literal", content: "anchor: &k |\n  foo\n? *k\n: value\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			code, stdout, stderr := runCLI(t, "yaml", "get", "--file", file, "foo\n", "--json")
+			want := `{"key":` + strconvQuote("foo\n") + `,"value":"value"}` + "\n"
+			if code != 0 || stderr != "" || stdout != want {
+				t.Errorf("get block key: exit %d, stdout %q, stderr %q; want exit 0 and %q", code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// Defends writes through block scalar keys. Source-tree insertion beside the
+// literal would create invalid or ambiguous YAML instead of updating its one
+// decoded content key.
+func TestYAMLWritesThroughBlockScalarKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(string) []string
+	}{
+		{name: "set", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "foo\n", "updated"}
+		}},
+		{name: "multiset", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "foo\n", "updated"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), "? |\n  foo\n: value\n")
+			code, stdout, stderr := runCLI(t, tc.args(file)...)
+			if code != 0 {
+				t.Fatalf("write through block scalar key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			content, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]interface{}
+			if err := yaml.Unmarshal(content, &decoded); err != nil {
+				t.Fatalf("write left invalid or ambiguous YAML: %v; content %q", err, content)
+			}
+			if len(decoded) != 1 || decoded["foo\n"] != "updated" {
+				t.Errorf("decoded mapping = %#v, want only the block content key updated", decoded)
+			}
+		})
+	}
+}
+
+// Defends the divergence helper's boundary returns, including a known-good
+// lookup, so malformed paths and type mismatches cannot be mistaken for a
+// decoded-key/source-key mismatch.
+func TestYAMLDecodedSegmentsExistBounds(t *testing.T) {
+	goodData := map[string]interface{}{"16": []interface{}{"first"}}
+	goodSegments := []keySegment{{name: "16"}, {index: 0, isIndex: true}}
+	if !yamlDecodedSegmentsExist(goodData, goodSegments) {
+		t.Error("a present array element was reported missing")
+	}
+	for _, tc := range []struct {
+		name     string
+		data     map[string]interface{}
+		segments []keySegment
+	}{
+		{name: "map where slice expected", data: map[string]interface{}{"16": map[string]interface{}{"a": 1}}, segments: goodSegments},
+		{name: "index out of range", data: goodData, segments: []keySegment{{name: "16"}, {index: 5, isIndex: true}}},
+		{name: "unresolved negative index", data: goodData, segments: []keySegment{{name: "16"}, {index: -1, isIndex: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if yamlDecodedSegmentsExist(tc.data, tc.segments) {
+				t.Errorf("segments %#v were reported present in %#v", tc.segments, tc.data)
+			}
+		})
+	}
+}
+
+// Defends the full divergence decision on the same failure paths as the CLI
+// writers: these paths need the ordinary map fallback/error handling, not a
+// false decoded-key divergence.
+func TestYAMLDecodedPathDivergesFailurePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		path    string
+	}{
+		{name: "map where slice expected", content: "16: {a: 1}\n", path: "16[0].x"},
+		{name: "index out of range", content: "16: [a]\n", path: "16[5].x"},
+		{name: "negative index path", content: "16: [a]\n", path: "16[-1].x"},
+		{name: "malformed path", content: "16: [a]\n", path: "16[.x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := yamlASTValue(file.Docs[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := value.(map[string]interface{})
+			if yamlDecodedPathDiverges(file, data, tc.path) {
+				t.Errorf("path %q was falsely treated as a decoded-key divergence", tc.path)
 			}
 		})
 	}
