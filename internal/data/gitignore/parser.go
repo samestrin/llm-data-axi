@@ -103,7 +103,7 @@ func normalizeGitGlobSyntax(line string, library bool) string {
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
 		case '\\':
-			if library && i+1 < len(line) && line[i+1] == '?' {
+			if library && i+1 < len(line) && (line[i+1] == '?' || line[i+1] == '.') {
 				i++
 				normalized.WriteByte(line[i])
 				continue
@@ -270,10 +270,9 @@ func (l ignoreLayer) matches(relPath string, isDir bool) (bool, bool) {
 			if isDir && i == 1 && strings.HasSuffix(line, "/*") {
 				continue
 			}
-			// X/** ignores everything below X, not X itself. Check the
-			// prefix so a child such as X/sub stays ignored, including for a
-			// leading **/ pattern whose owner can occur at any depth.
-			if isDir && strings.HasSuffix(line, "/**") && contentsOwnerMatch(strings.TrimSuffix(line, "/**"), filepath.ToSlash(relPath)) {
+			// X/** ignores everything below X, not X itself, whatever its type.
+			// X/**/ has the same owner boundary and directory-only contents.
+			if prefix, ok := trailingContentsOwner(line); ok && contentsOwnerMatch(prefix, filepath.ToSlash(relPath)) {
 				continue
 			}
 			// The library lets a pattern containing a slash match under any
@@ -321,7 +320,22 @@ func ignoreGlobSegmentsMatch(pattern, pathParts []string) bool {
 	return err == nil && matched && ignoreGlobSegmentsMatch(pattern[1:], pathParts[1:])
 }
 
-// contentsOwnerMatch reports whether relPath is the directory whose contents a
+func trailingContentsOwner(line string) (string, bool) {
+	line = strings.TrimSuffix(line, "/")
+	if !strings.HasSuffix(line, "/**") {
+		return "", false
+	}
+	prefix := strings.TrimSuffix(line, "/**")
+	for strings.HasSuffix(prefix, "/**") {
+		prefix = strings.TrimSuffix(prefix, "/**")
+	}
+	if prefix == "**" {
+		return "", false
+	}
+	return prefix, true
+}
+
+// contentsOwnerMatch reports whether relPath is the path whose contents a
 // trailing /** addresses.
 func contentsOwnerMatch(prefix, relPath string) bool {
 	return ignoreGlobMatch(prefix, relPath)

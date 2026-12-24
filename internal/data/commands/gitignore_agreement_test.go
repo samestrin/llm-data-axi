@@ -715,6 +715,9 @@ func TestGitignoreTrailingDoubleStarOwnerRules(t *testing.T) {
 		{name: "slash-containing file owner", pattern: "nested/foo/**\n", files: []string{"nested/foo", "other/nested/foo"}, visible: []string{"nested/foo", "other/nested/foo"}},
 		{name: "leading double-star file owners", pattern: "**/build/**\n", files: []string{"build", "a/build", "builder"}, visible: []string{"build", "a/build", "builder"}},
 		{name: "leading double-star directory owners", pattern: "**/build/**\n", files: []string{"build/root.txt", "a/build/deep.txt", "builder/keep.txt"}, visible: []string{"builder/keep.txt"}},
+		{name: "recursive contents", pattern: "**/**\n", files: []string{"root", "a/file", "a/sub/deep"}},
+		{name: "nested recursive contents", pattern: "a/**/**\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root"}},
+		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root", "a/file"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertGitignoreFileSet(t, tc.pattern, tc.files, tc.visible)

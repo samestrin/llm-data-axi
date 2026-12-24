@@ -567,6 +567,8 @@ func TestParserTrailingDoubleStarOwnerRules(t *testing.T) {
 		{name: "slash-containing file owner", pattern: "nested/foo/**\n", owner: "nested/foo", paths: []pathCase{{name: "other/nested/foo", want: false}}},
 		{name: "leading double-star file owner", pattern: "**/build/**\n", owner: "build", paths: []pathCase{{name: "a/build", want: false}, {name: "builder", want: false}}},
 		{name: "leading double-star directory owner", pattern: "**/build/**\n", owner: "a/build", ownerIsDir: true, paths: []pathCase{{name: "a/build/root.txt", want: true}, {name: "a/build/sub", want: true, isDir: true}, {name: "a/builder/keep.txt", want: false}}},
+		{name: "nested recursive contents", pattern: "a/**/**\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: true}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
+		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: false}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newFixtureRepository(t)
