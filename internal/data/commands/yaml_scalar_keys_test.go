@@ -278,7 +278,7 @@ func TestYAMLWritesThroughBlockScalarKeys(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := createTestYAML(t, t.TempDir(), "? |\n  foo\n: value\n")
+			file := createTestYAML(t, t.TempDir(), "? |\n  foo\n: value\nother: 0x1F\n")
 			code, stdout, stderr := runCLI(t, tc.args(file)...)
 			if code != 0 {
 				t.Fatalf("write through block scalar key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
@@ -291,8 +291,12 @@ func TestYAMLWritesThroughBlockScalarKeys(t *testing.T) {
 			if err := yaml.Unmarshal(content, &decoded); err != nil {
 				t.Fatalf("write left invalid or ambiguous YAML: %v; content %q", err, content)
 			}
-			if len(decoded) != 1 || decoded["foo\n"] != "updated" {
-				t.Errorf("decoded mapping = %#v, want only the block content key updated", decoded)
+			if len(decoded) != 2 || decoded["foo\n"] != "updated" || decoded["other"] == nil {
+				t.Errorf("decoded mapping = %#v, want the block key updated and the other value present", decoded)
+			}
+			code, stdout, stderr = runCLI(t, "yaml", "get", "--file", file, "other", "--json")
+			if code != 0 || stderr != "" || stdout != `{"key":"other","value":"0x1F"}`+"\n" {
+				t.Errorf("get other: exit %d, stdout %q, stderr %q; want the source spelling 0x1F preserved", code, stdout, stderr)
 			}
 		})
 	}
