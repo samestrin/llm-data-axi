@@ -394,7 +394,30 @@ func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
 		return yamlMappingKeyString(n.Value, t)
 	case *ast.StringNode:
 		return fmt.Sprint(n.GetValue()), nil
-	case *ast.TagNode, *ast.AnchorNode, *ast.AliasNode:
+	case *ast.TagNode:
+		value, err := yamlASTValueTracked(node, t)
+		if err != nil {
+			return "", err
+		}
+		return yamlMappingKeyText(value, node)
+	case *ast.AnchorNode:
+		name := n.Name.GetToken().Value
+		t.anchors[name] = n.Value
+		if _, scalar := n.Value.(ast.ScalarNode); scalar {
+			return yamlMappingKeyString(n.Value, t)
+		}
+		value, err := yamlASTValueTracked(node, t)
+		if err != nil {
+			return "", err
+		}
+		return yamlMappingKeyText(value, node)
+	case *ast.AliasNode:
+		name := n.Value.GetToken().Value
+		if anchored, defined := t.anchors[name]; defined {
+			if _, scalar := anchored.(ast.ScalarNode); scalar {
+				return yamlMappingKeyString(anchored, t)
+			}
+		}
 		value, err := yamlASTValueTracked(node, t)
 		if err != nil {
 			return "", err
@@ -1034,6 +1057,61 @@ func getValueAtPath(data map[string]interface{}, dotPath string) (interface{}, b
 	return current, true
 }
 
+// yamlDecodedPathDiverges reports whether any prefix exists in the decoded
+// mapping but not at the same path in the source tree. Inserting below that
+// prefix would create a second source key for the same decoded key.
+func yamlDecodedPathDiverges(file *ast.File, data map[string]interface{}, dotPath string) bool {
+	segments, ok := splitKeySegments(dotPath)
+	if !ok {
+		return false
+	}
+	for length := 1; length <= len(segments); length++ {
+		prefix := segments[:length]
+		path := keySegmentPath(prefix)
+		if path == nil {
+			continue
+		}
+		if _, err := path.FilterFile(file); err == nil {
+			continue
+		}
+		if yamlDecodedSegmentsExist(data, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func yamlDecodedSegmentsExist(data map[string]interface{}, segments []keySegment) bool {
+	var current interface{} = data
+	for _, segment := range segments {
+		if segment.isIndex {
+			items, ok := current.([]interface{})
+			if !ok {
+				return false
+			}
+			index := segment.index
+			if index < 0 {
+				index = len(items) + index
+			}
+			if index < 0 || index >= len(items) {
+				return false
+			}
+			current = items[index]
+			continue
+		}
+		mapping, ok := current.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		value, exists := mapping[segment.name]
+		if !exists {
+			return false
+		}
+		current = value
+	}
+	return true
+}
+
 // setValueAtPath sets a value in YAML data using dot notation, creating intermediate keys
 // Supports array index traversal and setting values at array indices (including negative indices)
 func setValueAtPath(data map[string]interface{}, dotPath string, value interface{}) error {
@@ -1330,11 +1408,10 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 		return writeYAMLFileRaw(filePath, []byte(file.String()))
 	}
 
-	// Path doesn't exist in the source tree. Insert it there when the decoded
-	// mapping does not contain it either; otherwise the source spelling differs
-	// from the decoded key and insertion would create a duplicate.
-	_, decodedPathExists := getValueAtPath(decoded, dotPath)
-	if !decodedPathExists {
+	// Path doesn't exist in the source tree. Insert it there only when every
+	// decoded ancestor has the same source path; otherwise insertion would
+	// create a duplicate at that ancestor or at the leaf itself.
+	if !yamlDecodedPathDiverges(file, decoded, dotPath) {
 		if handled, insertErr := insertKeyPreservingComments(filePath, file, dotPath, value); handled {
 			return insertErr
 		}
@@ -1608,7 +1685,7 @@ func setValuesPreservingComments(filePath string, keys []string, values []interf
 				return false, nil
 			}
 		}
-		if _, decodedPathExists := getValueAtPath(data, key); decodedPathExists {
+		if yamlDecodedPathDiverges(file, data, key) {
 			return false, nil
 		}
 		if !mergeKeyIntoAST(file, key, values[i]) {
