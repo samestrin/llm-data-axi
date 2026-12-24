@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
 	"github.com/goccy/go-yaml/parser"
 )
 
@@ -451,5 +452,43 @@ func TestYAMLMultisetMarshalFailureLeavesFileUnchanged(t *testing.T) {
 	}
 	if string(content) != "a: 1\n" {
 		t.Errorf("file changed to %q after marshal failure", content)
+	}
+}
+
+// Defends the raw-write validator's refusal paths: an unrenderable key, a
+// scalar document root, and an empty tree must all decline the raw write.
+func TestYAMLDecodedMapFromASTRejectsInvalidDocuments(t *testing.T) {
+	t.Run("anchored container key", func(t *testing.T) {
+		keyDoc, err := parser.ParseBytes([]byte("? &m placeholder\n: v\n"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		containerDoc, err := parser.ParseBytes([]byte("{a: b}\n"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapping := keyDoc.Docs[0].Body.(*ast.MappingNode)
+		anchor := mapping.Values[0].Key.(*ast.MappingKeyNode).Value.(*ast.AnchorNode)
+		anchor.Value = containerDoc.Docs[0].Body
+		if _, ok := yamlDecodedMapFromAST(keyDoc); ok {
+			t.Error("an anchored container key passed raw-write validation")
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "scalar root", content: "value\n"},
+		{name: "empty document", content: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseBytes([]byte(tc.content), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := yamlDecodedMapFromAST(file); ok {
+				t.Error("a non-mapping document passed raw-write validation")
+			}
+		})
 	}
 }
