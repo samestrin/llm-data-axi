@@ -358,3 +358,98 @@ func TestYAMLDecodedPathDivergesFailurePaths(t *testing.T) {
 		})
 	}
 }
+
+// Defends every raw-write shape against block-key corruption. Replacing or
+// inserting an unrelated key must leave the block key's content and value
+// intact, including a strip-chomped key whose decoded content has no newline.
+func TestYAMLRawWritesPreserveBlockScalarKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		content    string
+		blockKey   string
+		args       func(string) []string
+		editedKey  string
+		editedWant string
+	}{
+		{name: "set unrelated existing", content: "? |\n  foo\n: value\nother: 1\n", blockKey: "foo\n", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "other", "2"}
+		}, editedKey: "other", editedWant: "2"},
+		{name: "multiset unrelated existing", content: "? |\n  foo\n: value\nother: 1\n", blockKey: "foo\n", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "other", "2"}
+		}, editedKey: "other", editedWant: "2"},
+		{name: "set new key", content: "? |\n  foo\n: value\nother: 1\n", blockKey: "foo\n", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "newkey", "5"}
+		}, editedKey: "newkey", editedWant: "5"},
+		{name: "multiset new key", content: "? |\n  foo\n: value\nother: 1\n", blockKey: "foo\n", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "newkey", "5"}
+		}, editedKey: "newkey", editedWant: "5"},
+		{name: "set beside strip chomped key", content: "? |-\n  foo\n: value\nother: 1\n", blockKey: "foo", args: func(file string) []string {
+			return []string{"yaml", "set", "--file", file, "other", "2"}
+		}, editedKey: "other", editedWant: "2"},
+		{name: "multiset beside strip chomped key", content: "? |-\n  foo\n: value\nother: 1\n", blockKey: "foo", args: func(file string) []string {
+			return []string{"yaml", "multiset", "--file", file, "other", "2"}
+		}, editedKey: "other", editedWant: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := createTestYAML(t, t.TempDir(), tc.content)
+			code, stdout, stderr := runCLI(t, tc.args(file)...)
+			if code != 0 {
+				t.Fatalf("write beside block key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			content, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]interface{}
+			if err := yaml.Unmarshal(content, &decoded); err != nil {
+				t.Fatalf("write left invalid YAML: %v; content %q", err, content)
+			}
+			wantEntries := 2
+			if tc.editedKey == "newkey" {
+				wantEntries = 3
+			}
+			if len(decoded) != wantEntries || decoded[tc.blockKey] != "value" {
+				t.Errorf("decoded mapping = %#v, want the block key and its value preserved", decoded)
+			}
+			code, stdout, stderr = runCLI(t, "yaml", "get", "--file", file, tc.blockKey, "--json")
+			wantBlock := `{"key":` + strconvQuote(tc.blockKey) + `,"value":"value"}` + "\n"
+			if code != 0 || stderr != "" || stdout != wantBlock {
+				t.Errorf("get block key: exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, wantBlock)
+			}
+			code, stdout, stderr = runCLI(t, "yaml", "get", "--file", file, tc.editedKey, "--json")
+			wantEdited := `{"key":` + strconvQuote(tc.editedKey) + `,"value":` + tc.editedWant + "}\n"
+			if code != 0 || stderr != "" || stdout != wantEdited {
+				t.Errorf("get edited key: exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, wantEdited)
+			}
+		})
+	}
+}
+
+// Defends the newline-key encoder's recursive sequence branch and its
+// known-good non-match.
+func TestYAMLHasNewlineMappingKeyInsideSequence(t *testing.T) {
+	value := []interface{}{map[string]interface{}{"outer": []interface{}{map[string]interface{}{"foo\n": "value"}}}}
+	if !yamlHasNewlineMappingKey(value) {
+		t.Error("a newline mapping key nested in sequences was not found")
+	}
+	if yamlHasNewlineMappingKey([]interface{}{map[string]interface{}{"plain": "value"}}) {
+		t.Error("plain mapping keys were mistaken for newline keys")
+	}
+}
+
+// Defends multiset's marshal-failure path: an unencodable value must decline
+// the AST write without changing the source file.
+func TestYAMLMultisetMarshalFailureLeavesFileUnchanged(t *testing.T) {
+	file := createTestYAML(t, t.TempDir(), "a: 1\n")
+	handled, err := setValuesPreservingComments(file, []string{"a"}, []interface{}{make(chan int)})
+	if handled || err != nil {
+		t.Errorf("unencodable multiset: handled=%v, err=%v; want false, nil", handled, err)
+	}
+	content, readErr := os.ReadFile(file)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(content) != "a: 1\n" {
+		t.Errorf("file changed to %q after marshal failure", content)
+	}
+}
