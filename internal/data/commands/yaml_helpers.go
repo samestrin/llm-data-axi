@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -380,12 +381,13 @@ func yamlASTValueTracked(node ast.Node, t *yamlAnchorTracker) (interface{}, erro
 }
 
 // yamlMappingKeyString decodes a mapping key to the string the mapping is
-// keyed by. A plain string key keeps its source spelling, but a key written
-// in syntax the plain string branch cannot see — an explicit `?` key, a
-// tagged key such as `!!str "explicit"`, an anchored key, or an alias key
-// such as `? *a` — must be decoded to its YAML value the way the typed
-// decoder this reader replaced keyed its maps, or the mapping is stored
-// under its source text (`!!str "explicit"`, `? *a`) and `yaml get explicit`
+// keyed by. A plain string key keeps its source spelling, but every other
+// scalar key must be decoded to its YAML value the way the typed decoder this
+// reader replaced keyed its maps. Otherwise a plain `0x10` is stored under
+// that source text instead of `16`, while a key written in syntax the plain
+// string branch cannot see — an explicit `?` key, a tagged key such as
+// `!!str "explicit"`, an anchored key, or an alias key such as `? *a` — is
+// stored under its source text (`!!str "explicit"`, `? *a`) and `yaml get`
 // reports key-not-found for a document that defines the key.
 func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
 	switch n := node.(type) {
@@ -393,12 +395,39 @@ func yamlMappingKeyString(node ast.Node, t *yamlAnchorTracker) (string, error) {
 		return yamlMappingKeyString(n.Value, t)
 	case *ast.StringNode:
 		return fmt.Sprint(n.GetValue()), nil
-	case *ast.TagNode, *ast.AnchorNode, *ast.AliasNode:
+	case *ast.LiteralNode:
+		return yamlMappingKeyText(n.Value.GetValue(), node)
+	case *ast.TagNode:
 		value, err := yamlASTValueTracked(node, t)
 		if err != nil {
 			return "", err
 		}
 		return yamlMappingKeyText(value, node)
+	case *ast.AnchorNode:
+		name := n.Name.GetToken().Value
+		t.anchors[name] = n.Value
+		if _, scalar := n.Value.(ast.ScalarNode); scalar {
+			return yamlMappingKeyString(n.Value, t)
+		}
+		value, err := yamlASTValueTracked(node, t)
+		if err != nil {
+			return "", err
+		}
+		return yamlMappingKeyText(value, node)
+	case *ast.AliasNode:
+		name := n.Value.GetToken().Value
+		if anchored, defined := t.anchors[name]; defined {
+			if _, scalar := anchored.(ast.ScalarNode); scalar {
+				return yamlMappingKeyString(anchored, t)
+			}
+		}
+		value, err := yamlASTValueTracked(node, t)
+		if err != nil {
+			return "", err
+		}
+		return yamlMappingKeyText(value, node)
+	case ast.ScalarNode:
+		return yamlMappingKeyText(n.GetValue(), node)
 	default:
 		return node.String(), nil
 	}
@@ -922,9 +951,33 @@ func yamlWriteNumbers(value interface{}) interface{} {
 	}
 }
 
+func yamlHasNewlineMappingKey(value interface{}) bool {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, item := range v {
+			if strings.Contains(key, "\n") || yamlHasNewlineMappingKey(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if yamlHasNewlineMappingKey(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // writeYAMLFile writes data to a YAML file atomically (temp file + rename)
 func writeYAMLFile(filePath string, data interface{}) error {
-	content, err := yaml.MarshalWithOptions(yamlWriteNumbers(data), yaml.IndentSequence(true))
+	options := []yaml.EncodeOption{yaml.IndentSequence(true)}
+	if yamlHasNewlineMappingKey(data) {
+		// goccy emits a newline-containing map key as an invalid bare block
+		// scalar. JSON is valid YAML and quotes that key unambiguously.
+		options = append(options, yaml.JSON())
+	}
+	content, err := yaml.MarshalWithOptions(yamlWriteNumbers(data), options...)
 	if err != nil {
 		return fmt.Errorf("failed to marshal YAML: %w", err)
 	}
@@ -1029,6 +1082,133 @@ func getValueAtPath(data map[string]interface{}, dotPath string) (interface{}, b
 	}
 
 	return current, true
+}
+
+func yamlDecodedMapFromAST(file *ast.File) (map[string]interface{}, bool) {
+	parsed, err := parser.ParseBytes([]byte(file.String()), 0)
+	if err != nil || len(parsed.Docs) == 0 || parsed.Docs[0].Body == nil {
+		return nil, false
+	}
+	value, err := yamlASTValue(parsed.Docs[0].Body)
+	if err != nil {
+		return nil, false
+	}
+	data, ok := value.(map[string]interface{})
+	return data, ok
+}
+
+// yamlRawWritePreservesMapping compares the complete decoded document around
+// the edited paths. A raw render is safe only when every edited path survives
+// and every other key and value is identical to the original mapping.
+func yamlRawWritePreservesMapping(before map[string]interface{}, file *ast.File, editedPaths []string) bool {
+	after, ok := yamlDecodedMapFromAST(file)
+	if !ok {
+		return false
+	}
+	for _, path := range editedPaths {
+		if _, exists := getValueAtPath(after, path); !exists {
+			return false
+		}
+	}
+	beforeCopy, err := detachYAMLRootMap(before)
+	if err != nil {
+		return false
+	}
+	afterCopy, err := detachYAMLRootMap(after)
+	if err != nil {
+		return false
+	}
+	for _, path := range editedPaths {
+		yamlDeleteDecodedPath(beforeCopy, path)
+		yamlDeleteDecodedPath(afterCopy, path)
+	}
+	return reflect.DeepEqual(beforeCopy, afterCopy)
+}
+
+func yamlDeleteDecodedPath(data map[string]interface{}, dotPath string) {
+	yamlDeleteDecodedParts(data, parseDotPath(dotPath))
+}
+
+func yamlDeleteDecodedParts(current interface{}, parts []string) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	switch node := current.(type) {
+	case map[string]interface{}:
+		last := parts[len(parts)-1]
+		if len(parts) == 1 {
+			delete(node, last)
+		} else if child, exists := node[parts[0]]; exists && yamlDeleteDecodedParts(child, parts[1:]) {
+			delete(node, parts[0])
+		}
+		return len(node) == 0
+	case []interface{}:
+		index := parseArrayIndex(parts[0])
+		if index < 0 {
+			index = len(node) + index
+		}
+		if index < 0 || index >= len(node) {
+			return false
+		}
+		if len(parts) == 1 {
+			node[index] = nil
+			return false
+		}
+		yamlDeleteDecodedParts(node[index], parts[1:])
+	}
+	return false
+}
+
+// yamlDecodedPathDiverges reports whether any prefix exists in the decoded
+// mapping but not at the same path in the source tree. Inserting below that
+// prefix would create a second source key for the same decoded key.
+func yamlDecodedPathDiverges(file *ast.File, data map[string]interface{}, dotPath string) bool {
+	segments, ok := splitKeySegments(dotPath)
+	if !ok {
+		return false
+	}
+	for length := 1; length <= len(segments); length++ {
+		prefix := segments[:length]
+		path := keySegmentPath(prefix)
+		if path == nil {
+			continue
+		}
+		if _, err := path.FilterFile(file); err == nil {
+			continue
+		}
+		if yamlDecodedSegmentsExist(data, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func yamlDecodedSegmentsExist(data map[string]interface{}, segments []keySegment) bool {
+	var current interface{} = data
+	for _, segment := range segments {
+		if segment.isIndex {
+			items, ok := current.([]interface{})
+			if !ok {
+				return false
+			}
+			index := segment.index
+			if index < 0 || index >= len(items) {
+				return false
+			}
+			current = items[index]
+			continue
+		}
+		mapping, ok := current.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		value, exists := mapping[segment.name]
+		if !exists {
+			return false
+		}
+		current = value
+	}
+	return true
 }
 
 // setValueAtPath sets a value in YAML data using dot notation, creating intermediate keys
@@ -1267,6 +1447,19 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 	if err != nil {
 		return fmt.Errorf("invalid YAML: %w", err)
 	}
+	// Replacement and tree insertion do not otherwise decode the mapping, so
+	// validate it through the shared conversion before either path can write.
+	var decoded map[string]interface{}
+	if len(file.Docs) > 0 {
+		body := file.Docs[0].Body
+		if _, commentOnly := body.(*ast.CommentGroupNode); body != nil && !commentOnly {
+			value, err := yamlASTValue(body)
+			if err != nil {
+				return fmt.Errorf("invalid YAML: %w", err)
+			}
+			decoded, _ = value.(map[string]interface{})
+		}
+	}
 
 	// Check if path contains negative indices - if so, we need to resolve them first
 	// since the yaml library doesn't support negative indices
@@ -1304,20 +1497,26 @@ func setValuePreservingComments(filePath string, dotPath string, value interface
 		return fmt.Errorf("failed to marshal value: %w", err)
 	}
 
-	// If path exists, use AST replacement to preserve comments
+	// If path exists, use AST replacement to preserve comments when the edited
+	// tree still contains the decoded path. Otherwise fall through to the map
+	// writer, which starts from the unchanged file on disk.
 	if pathExistsErr == nil {
 		err = replaceKeepingLineComment(file, path, strings.TrimSpace(string(valueBytes)))
 		if err != nil {
 			return fmt.Errorf("failed to replace value: %w", err)
 		}
-		// Write the modified AST back (preserves comments)
-		return writeYAMLFileRaw(filePath, []byte(file.String()))
-	}
-
-	// Path doesn't exist. Insert it into the syntax tree as well, so that
-	// creating a key keeps the file intact the way replacing one already does.
-	if handled, insertErr := insertKeyPreservingComments(filePath, file, dotPath, value); handled {
-		return insertErr
+		if yamlRawWritePreservesMapping(decoded, file, []string{dotPath}) {
+			return writeYAMLFileRaw(filePath, []byte(file.String()))
+		}
+	} else {
+		// Path doesn't exist in the source tree. Insert it there only when every
+		// decoded ancestor has the same source path; otherwise insertion would
+		// create a duplicate at that ancestor or at the leaf itself.
+		if !yamlDecodedPathDiverges(file, decoded, dotPath) {
+			if handled, insertErr := insertKeyPreservingComments(filePath, file, dotPath, value, decoded); handled {
+				return insertErr
+			}
+		}
 	}
 
 	// Fall back to the map-based approach for shapes the tree insert cannot
@@ -1373,10 +1572,13 @@ func replaceKeepingLineComment(file *ast.File, path *yaml.Path, value string) er
 // is why creating a key used to damage hand-maintained configuration files
 // while replacing one did not.
 //
-// Returns handled=false when the path is not a plain map key, so the caller can
-// fall back rather than fail.
-func insertKeyPreservingComments(filePath string, file *ast.File, dotPath string, value interface{}) (bool, error) {
+// Returns handled=false when the path is not a plain map key or the raw render
+// would change anything outside that path, so the caller can fall back.
+func insertKeyPreservingComments(filePath string, file *ast.File, dotPath string, value interface{}, before map[string]interface{}) (bool, error) {
 	if handled := mergeKeyIntoAST(file, dotPath, value); !handled {
+		return false, nil
+	}
+	if !yamlRawWritePreservesMapping(before, file, []string{dotPath}) {
 		return false, nil
 	}
 	return true, writeYAMLFileRaw(filePath, []byte(file.String()))
@@ -1583,11 +1785,27 @@ func setValuesPreservingComments(filePath string, keys []string, values []interf
 			continue
 		}
 
+		if data == nil {
+			if data, err = readYAMLAsMap(filePath); err != nil {
+				return false, nil
+			}
+		}
+		if yamlDecodedPathDiverges(file, data, key) {
+			return false, nil
+		}
 		if !mergeKeyIntoAST(file, key, values[i]) {
 			return false, nil
 		}
 	}
 
+	if data == nil {
+		if data, err = readYAMLAsMap(filePath); err != nil {
+			return false, nil
+		}
+	}
+	if !yamlRawWritePreservesMapping(data, file, keys) {
+		return false, nil
+	}
 	return true, writeYAMLFileRaw(filePath, []byte(file.String()))
 }
 

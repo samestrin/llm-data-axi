@@ -223,3 +223,32 @@ func TestYAMLContainerKeysAreRefused(t *testing.T) {
 		t.Errorf("get on a mapping used as a key: exit %d, %q%q; want the container key refused", code, stdout, stderr)
 	}
 }
+
+// Defends the non-scalar half of anchored-key handling. The parser refuses a
+// directly anchored mapping key first, so splice real parsed nodes to prove the
+// converter itself still routes that anchor through the container-key refusal.
+func TestYAMLASTValueRejectsDirectAnchoredContainerKey(t *testing.T) {
+	keyDoc, err := parser.ParseBytes([]byte("? &m placeholder\n: v\n"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containerDoc, err := parser.ParseBytes([]byte("{a: b}\n"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := keyDoc.Docs[0].Body.(*ast.MappingNode)
+	key, ok := mapping.Values[0].Key.(*ast.MappingKeyNode)
+	if !ok {
+		t.Fatalf("explicit key has type %T, want MappingKeyNode", mapping.Values[0].Key)
+	}
+	anchor, ok := key.Value.(*ast.AnchorNode)
+	if !ok {
+		t.Fatalf("anchored key has type %T, want AnchorNode", key.Value)
+	}
+	anchor.Value = containerDoc.Docs[0].Body
+	if _, err := yamlASTValue(mapping); err == nil {
+		t.Fatal("a directly anchored mapping key converted with no error")
+	} else if !strings.Contains(err.Error(), "mapping key") || !strings.Contains(err.Error(), "is not a string") {
+		t.Errorf("anchored mapping key error = %q, want the container-key refusal", err)
+	}
+}
