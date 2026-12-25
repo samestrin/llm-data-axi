@@ -569,6 +569,11 @@ func TestParserTrailingDoubleStarOwnerRules(t *testing.T) {
 		{name: "leading double-star directory owner", pattern: "**/build/**\n", owner: "a/build", ownerIsDir: true, paths: []pathCase{{name: "a/build/root.txt", want: true}, {name: "a/build/sub", want: true, isDir: true}, {name: "a/builder/keep.txt", want: false}}},
 		{name: "nested recursive contents", pattern: "a/**/**\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: true}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
 		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: false}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
+		{name: "owner name below outer owner", pattern: "**/build/**\n", owner: "build", ownerIsDir: true, paths: []pathCase{{name: "build/build", want: true}}},
+		{name: "owner name below nested outer owner", pattern: "**/build/**\n", owner: "a/build", ownerIsDir: true, paths: []pathCase{{name: "a/build/build", want: true}}},
+		{name: "owner name below recursive middle owner", pattern: "a/**/b/**\n", owner: "a/b", ownerIsDir: true, paths: []pathCase{{name: "a/b/b", want: true}}},
+		{name: "directory-only owner name below outer owner", pattern: "**/build/**/\n", owner: "build", ownerIsDir: true, paths: []pathCase{{name: "build/build", want: true, isDir: true}, {name: "build/build/x", want: true}}},
+		{name: "star owner with nested path", pattern: "**/*/**\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/b", want: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newFixtureRepository(t)

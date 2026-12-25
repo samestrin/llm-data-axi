@@ -718,6 +718,11 @@ func TestGitignoreTrailingDoubleStarOwnerRules(t *testing.T) {
 		{name: "recursive contents", pattern: "**/**\n", files: []string{"root", "a/file", "a/sub/deep"}},
 		{name: "nested recursive contents", pattern: "a/**/**\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root"}},
 		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root", "a/file"}},
+		{name: "owner name below outer owner", pattern: "**/build/**\n", files: []string{"build/build"}},
+		{name: "owner name below nested outer owner", pattern: "**/build/**\n", files: []string{"a/build/build"}},
+		{name: "owner name below recursive middle owner", pattern: "a/**/b/**\n", files: []string{"a/b/b"}},
+		{name: "directory-only owner name below outer owner", pattern: "**/build/**/\n", files: []string{"build/build/x"}},
+		{name: "star owner with nested path", pattern: "**/*/**\n", files: []string{"a/b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertGitignoreFileSet(t, tc.pattern, tc.files, tc.visible)
