@@ -335,10 +335,18 @@ func trailingContentsOwner(line string) (string, bool) {
 	return prefix, true
 }
 
-// contentsOwnerMatch reports whether relPath is the path whose contents a
-// trailing /** addresses.
+// contentsOwnerMatch reports whether relPath is an owner rather than contents
+// of another path that also matches the owner prefix.
 func contentsOwnerMatch(prefix, relPath string) bool {
-	return ignoreGlobMatch(prefix, relPath)
+	if !ignoreGlobMatch(prefix, relPath) {
+		return false
+	}
+	for parent := path.Dir(relPath); parent != "." && parent != "/"; parent = path.Dir(parent) {
+		if ignoreGlobMatch(prefix, parent) {
+			return false
+		}
+	}
+	return true
 }
 
 // RootPath returns the repository root path of the parser.
