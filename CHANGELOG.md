@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Git ignore matching handles trailing contents globs and escaped literal dots as Git does.** `foo/**` now ignores only what is below `foo`, never a regular file or directory named `foo` itself; `foo/**/` keeps files directly inside `foo` visible while ignoring directories below it. Patterns such as `config\.local\.yaml` now match the literal-dot filename, without changing the existing escaped-wildcard behavior.
+
 ## [2.2.0] - 2026-12-24
 
 ### Added
