@@ -4,13 +4,7 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- **Git ignore matching handles trailing contents globs and escaped literal dots as Git does.** `foo/**` now ignores only what is below `foo`, never a regular file or directory named `foo` itself; `foo/**/` keeps files directly inside `foo` visible while ignoring directories below it. Patterns such as `config\.local\.yaml` now match the literal-dot filename, without changing the existing escaped-wildcard behavior.
-
-## [2.2.0] - 2026-12-24
+## [2.2.0] - 2026-12-28
 
 ### Added
 
@@ -27,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Git ignore matching handles trailing contents globs and escaped literal dots as Git does.** `foo/**` now ignores only what is below `foo`, never a regular file or directory named `foo` itself; `foo/**/` keeps files directly inside `foo` visible while ignoring directories below it. Patterns such as `config\.local\.yaml` now match the literal-dot filename, without changing the existing escaped-wildcard behavior.
 - **YAML scalar mapping keys use their decoded value for lookup and duplicate detection.** A lone `0x10` key now reads through `16`, and mappings containing both `16` and `0x10`, `01` and `1`, or `1.0` and `1` are refused in either source order instead of exposing ambiguous keys or allowing a write. Numeric values still keep their source spelling, and distinct keys such as `1e3` and `1000` remain valid.
 - **All nine commands that follow `.gitignore` now re-include files below contents globs as Git does, and warn when the named root itself is ignored.** `build/*` plus `!build/keep.txt`, `foo/**` plus `!foo/keep`, and `dir/*` plus `!dir/sub/` no longer drop the re-included path because go-gitignore also matches the directory's own synthetic spelling. Directory-only rules containing a slash, such as `foo/bar/`, stay anchored to their `.gitignore` instead of also matching `x/foo/bar/`. An explicitly named ignored root still stays excluded, but every one of `grep`, `multigrep`, `catfiles`, `tree`, `stats`, `count`, `discover-tests`, `detect` and `highest` now writes a stderr warning pointing to `--no-gitignore`. The MCP `grep`, `multigrep` and `count` tools also declare and forward `no_gitignore`, so that caller input is no longer silently discarded.
 - **YAML TOON dry-run previews preserve old numbers, and explicit tags refuse null content.** `yaml set --dry-run` and `yaml multiset --dry-run` now retain an old value's `1.0` spelling and every digit of integers beyond float64's range. `!!bool` and `!!float` reject null or empty content instead of succeeding as `false` or `0`, and a bare `!!str` at end of file reads as the empty string.
