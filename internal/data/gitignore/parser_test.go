@@ -545,6 +545,73 @@ func TestEnterDirReadsNestedRulesAndSkipsIgnoredDirectories(t *testing.T) {
 	}
 }
 
+// Defends Git's trailing-** owner boundary: contents rules never ignore their
+// owner, and the directory-only spelling ignores directories below the owner
+// without ignoring files directly inside it.
+func TestParserTrailingDoubleStarOwnerRules(t *testing.T) {
+	type pathCase struct {
+		name  string
+		want  bool
+		isDir bool
+	}
+	for _, tc := range []struct {
+		name       string
+		pattern    string
+		owner      string
+		ownerIsDir bool
+		paths      []pathCase
+	}{
+		{name: "file owner", pattern: "foo/**\n", owner: "foo", paths: []pathCase{{name: "foobar", want: false}}},
+		{name: "directory owner", pattern: "foo/**\n", owner: "foo", ownerIsDir: true, paths: []pathCase{{name: "foo/bar.txt", want: true}, {name: "foo/sub", want: true, isDir: true}, {name: "foo/sub/deep.txt", want: true}, {name: "foobar/keep.txt", want: false}}},
+		{name: "directory-only contents", pattern: "foo/**/\n", owner: "foo", ownerIsDir: true, paths: []pathCase{{name: "foo/bar.txt", want: false}, {name: "foo/sub", want: true, isDir: true}, {name: "foo/sub/deep.txt", want: true}, {name: "foobar/keep.txt", want: false}}},
+		{name: "slash-containing file owner", pattern: "nested/foo/**\n", owner: "nested/foo", paths: []pathCase{{name: "other/nested/foo", want: false}}},
+		{name: "leading double-star file owner", pattern: "**/build/**\n", owner: "build", paths: []pathCase{{name: "a/build", want: false}, {name: "builder", want: false}}},
+		{name: "leading double-star directory owner", pattern: "**/build/**\n", owner: "a/build", ownerIsDir: true, paths: []pathCase{{name: "a/build/root.txt", want: true}, {name: "a/build/sub", want: true, isDir: true}, {name: "a/builder/keep.txt", want: false}}},
+		{name: "nested recursive contents", pattern: "a/**/**\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: true}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
+		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/file.txt", want: false}, {name: "a/sub", want: true, isDir: true}, {name: "root.txt", want: false}}},
+		{name: "owner name below outer owner", pattern: "**/build/**\n", owner: "build", ownerIsDir: true, paths: []pathCase{{name: "build/build", want: true}}},
+		{name: "owner name below nested outer owner", pattern: "**/build/**\n", owner: "a/build", ownerIsDir: true, paths: []pathCase{{name: "a/build/build", want: true}}},
+		{name: "owner name below recursive middle owner", pattern: "a/**/b/**\n", owner: "a/b", ownerIsDir: true, paths: []pathCase{{name: "a/b/b", want: true}}},
+		{name: "directory-only owner name below outer owner", pattern: "**/build/**/\n", owner: "build", ownerIsDir: true, paths: []pathCase{{name: "build/build", want: true, isDir: true}, {name: "build/build/x", want: true}}},
+		{name: "star owner with nested path", pattern: "**/*/**\n", owner: "a", ownerIsDir: true, paths: []pathCase{{name: "a/b", want: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newFixtureRepository(t)
+			writeFixtureFile(t, root, ".gitignore", tc.pattern)
+			owner := filepath.Join(root, filepath.FromSlash(tc.owner))
+			if tc.ownerIsDir {
+				if err := os.MkdirAll(owner, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFixtureFile(t, root, tc.owner, "needle\n")
+			}
+			for _, path := range tc.paths {
+				if path.isDir {
+					if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(path.name)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					writeFixtureFile(t, root, path.name, "needle\n")
+				}
+			}
+
+			parser, err := NewParser(root)
+			if err != nil {
+				t.Fatalf("NewParser(%q): %v", root, err)
+			}
+			if parser.IsIgnored(owner) {
+				t.Errorf("IsIgnored(owner %q) = true, want false", tc.owner)
+			}
+			for _, path := range tc.paths {
+				if got := parser.IsIgnored(filepath.Join(root, filepath.FromSlash(path.name))); got != path.want {
+					t.Errorf("IsIgnored(%q) = %v, want %v", path.name, got, path.want)
+				}
+			}
+		})
+	}
+}
+
 // Defends the two syntax translations independently: go-gitignore needs ? in
 // regexp form and drops the escape before a literal ?, while path.Match must
 // retain the original single-character and escaped spellings.
@@ -564,6 +631,7 @@ func TestNormalizeGitGlobSyntax(t *testing.T) {
 		{name: "nested negation opener", input: "file[a[!b].txt", library: "file[a[!b].txt", pathForm: "file[a[!b].txt"},
 		{name: "negated question mark class", input: "file[!?].txt", library: "file[^?].txt", pathForm: "file[^?].txt"},
 		{name: "escaped question mark", input: `file\?.txt`, library: "file?.txt", pathForm: `file\?.txt`},
+		{name: "escaped dot", input: `config\.local\.yaml`, library: "config.local.yaml", pathForm: `config\.local\.yaml`},
 		{name: "escaped star", input: `file\*.txt`, library: `file\*.txt`, pathForm: `file\*.txt`},
 		{name: "trailing backslash", input: `file\`, library: `file\`, pathForm: `file\`},
 	} {
