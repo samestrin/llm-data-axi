@@ -657,6 +657,97 @@ func TestGitignoreDirectoryRulesWithSlashesStayAnchored(t *testing.T) {
 	}
 }
 
+// assertGitignoreFileSet checks Git's answer for every fixture file, then holds
+// every walking consumer to the file set that answer leaves visible.
+func assertGitignoreFileSet(t *testing.T, pattern string, files, visible []string) {
+	t.Helper()
+	root := realTempDir(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(pattern), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("needle\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	ignored := gitIgnoredPaths(t, root, files...)
+	for _, name := range files {
+		wantIgnored := !slices.Contains(visible, name)
+		if ignored[filepath.FromSlash(name)] != wantIgnored {
+			t.Fatalf("Git oracle: %s ignored=%v, want %v (ignored set %v)", name, ignored[filepath.FromSlash(name)], wantIgnored, ignored)
+		}
+	}
+
+	t.Chdir(root)
+	lists, counts := fileSets(t)
+	for name, got := range lists {
+		if !slices.Equal(got, sorted(visible)) {
+			t.Errorf("%s files = %v, want Git's visible set %v", name, got, visible)
+		}
+	}
+	for name, count := range counts {
+		if count != len(visible) {
+			t.Errorf("%s count = %d, want %d for Git's visible set %v", name, count, len(visible), visible)
+		}
+	}
+}
+
+// Defends the owner boundary of trailing contents globs across every walking
+// command: X/** never ignores X itself, even when X is a file, while X/**/
+// leaves files directly below X visible and ignores directories below it.
+func TestGitignoreTrailingDoubleStarOwnerRules(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		files   []string
+		visible []string
+	}{
+		{name: "file owner", pattern: "foo/**\n", files: []string{"foo", "foobar"}, visible: []string{"foo", "foobar"}},
+		{name: "directory owner", pattern: "foo/**\n", files: []string{"foo/bar.txt", "foo/sub/deep.txt", "foobar/keep.txt"}, visible: []string{"foobar/keep.txt"}},
+		{name: "directory-only contents", pattern: "foo/**/\n", files: []string{"foo/bar.txt", "foo/sub/deep.txt", "foobar/keep.txt"}, visible: []string{"foo/bar.txt", "foobar/keep.txt"}},
+		{name: "slash-containing file owner", pattern: "nested/foo/**\n", files: []string{"nested/foo", "other/nested/foo"}, visible: []string{"nested/foo", "other/nested/foo"}},
+		{name: "leading double-star file owners", pattern: "**/build/**\n", files: []string{"build", "a/build", "builder"}, visible: []string{"build", "a/build", "builder"}},
+		{name: "leading double-star directory owners", pattern: "**/build/**\n", files: []string{"build/root.txt", "a/build/deep.txt", "builder/keep.txt"}, visible: []string{"builder/keep.txt"}},
+		{name: "recursive contents", pattern: "**/**\n", files: []string{"root", "a/file", "a/sub/deep"}},
+		{name: "nested recursive contents", pattern: "a/**/**\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root"}},
+		{name: "nested recursive directory-only contents", pattern: "a/**/**/\n", files: []string{"root", "a/file", "a/sub/deep"}, visible: []string{"root", "a/file"}},
+		{name: "owner name below outer owner", pattern: "**/build/**\n", files: []string{"build/build"}},
+		{name: "owner name below nested outer owner", pattern: "**/build/**\n", files: []string{"a/build/build"}},
+		{name: "owner name below recursive middle owner", pattern: "a/**/b/**\n", files: []string{"a/b/b"}},
+		{name: "directory-only owner name below outer owner", pattern: "**/build/**/\n", files: []string{"build/build/x"}},
+		{name: "star owner with nested path", pattern: "**/*/**\n", files: []string{"a/b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertGitignoreFileSet(t, tc.pattern, tc.files, tc.visible)
+		})
+	}
+}
+
+// Defends escaped literal dots through go-gitignore's translation, including
+// an anchored pattern containing a slash and similarly named visible controls.
+func TestGitignoreEscapedLiteralDots(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		files   []string
+		visible []string
+	}{
+		{name: "basename", pattern: "config\\.local\\.yaml\n", files: []string{"config.local.yaml", "configxlocalxyaml"}, visible: []string{"configxlocalxyaml"}},
+		{name: "slash-containing", pattern: "sub/config\\.local\\.yaml\n", files: []string{"config.local.yaml", "sub/config.local.yaml", "sub/configxlocalxyaml"}, visible: []string{"config.local.yaml", "sub/configxlocalxyaml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertGitignoreFileSet(t, tc.pattern, tc.files, tc.visible)
+		})
+	}
+}
+
 // Defends Git's wildcard syntax against go-gitignore's regexp translation:
 // ? matches one non-slash character and [!...] negates a character class.
 func TestGitignoreGitWildcardSyntax(t *testing.T) {
