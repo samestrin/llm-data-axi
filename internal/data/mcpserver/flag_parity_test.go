@@ -111,6 +111,132 @@ func TestMCPFlagParity(t *testing.T) {
 	}
 }
 
+// Defends the guard itself: a known-good control must draw nothing, while new,
+// stale, no-argv and no_gitignore gaps must each produce their own diagnostic.
+func TestCompareFlagParity(t *testing.T) {
+	missing := flagParityGap{Tool: "grep", Flag: "full", Kind: gapMissingSchema}
+	noArgv := flagParityGap{Tool: "tree", Flag: "sizes", Kind: gapNoArgv}
+	missingGitignore := flagParityGap{Tool: "grep", Flag: "no-gitignore", Kind: gapNoGitignore}
+	unexpectedGitignore := flagParityGap{Tool: "math", Flag: "no-gitignore", Kind: gapUnexpectedGit}
+	tests := []struct {
+		name    string
+		actual  []flagParityGap
+		pending []flagParityGap
+		want    string
+	}{
+		{name: "known good control", actual: []flagParityGap{missing}, pending: []flagParityGap{missing}},
+		{name: "new gap", actual: []flagParityGap{missing}, want: "grep --full: CLI flag is neither exposed by the schema nor allow-listed with a reason"},
+		{name: "stale gap", pending: []flagParityGap{missing}, want: "grep --full (missing-schema): pending gap is resolved; remove it from pendingGaps"},
+		{name: "no argv", actual: []flagParityGap{noArgv}, want: "tree sizes: schema property produces no argv"},
+		{name: "required no_gitignore", actual: []flagParityGap{missingGitignore}, want: "grep --no-gitignore: schema must expose no_gitignore on this tool"},
+		{name: "unexpected no_gitignore", actual: []flagParityGap{unexpectedGitignore}, want: "math --no-gitignore: no_gitignore must be absent on this tool"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			problems := compareFlagParity(test.actual, test.pending)
+			if test.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("compareFlagParity() = %q, want no problems", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || problems[0] != test.want {
+				t.Fatalf("compareFlagParity() = %q, want exactly %q", problems, test.want)
+			}
+		})
+	}
+}
+
+// Defends the collector's no-argv branch: ignoring one schema property must
+// produce a gap even when the real CLI and every other tool remain unchanged.
+func TestMCPFlagParityDetectsNoArgv(t *testing.T) {
+	original := commandRegistry["tree"]
+	commandRegistry["tree"] = func(args map[string]interface{}) []string {
+		withoutSizes := cloneParityArgs(args)
+		delete(withoutSizes, "sizes")
+		return original(withoutSizes)
+	}
+	t.Cleanup(func() { commandRegistry["tree"] = original })
+
+	gaps := collectFlagParityGapsFromTools(t, []ToolDefinition{parityToolDefinition(t, "tree")})
+	want := flagParityGap{Tool: "tree", Flag: "sizes", Kind: gapNoArgv}
+	if !slices.Contains(gaps, want) {
+		t.Fatalf("collect gaps = %v, want no-argv gap %v", gaps, want)
+	}
+}
+
+// Defends both inherited no_gitignore rules with synthetic schemas: removing
+// it from a follower and adding it elsewhere must each be rejected.
+func TestMCPFlagParityDetectsNoGitignoreDrift(t *testing.T) {
+	tests := []struct {
+		name     string
+		tool     string
+		present  bool
+		expected flagParityGap
+	}{
+		{
+			name:     "missing from required tool",
+			tool:     "grep",
+			expected: flagParityGap{Tool: "grep", Flag: "no-gitignore", Kind: gapNoGitignore},
+		},
+		{
+			name:     "present on other tool",
+			tool:     "math",
+			present:  true,
+			expected: flagParityGap{Tool: "math", Flag: "no-gitignore", Kind: gapUnexpectedGit},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tool := parityToolDefinition(t, test.tool)
+			var schema paritySchema
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			if test.present {
+				schema.Properties["no_gitignore"] = json.RawMessage(`{"type":"boolean"}`)
+			} else {
+				delete(schema.Properties, "no_gitignore")
+			}
+			raw, err := json.Marshal(schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool.InputSchema = raw
+
+			gaps := collectFlagParityGapsFromTools(t, []ToolDefinition{tool})
+			if !slices.Contains(gaps, test.expected) {
+				t.Fatalf("collect gaps = %v, want no_gitignore gap %v", gaps, test.expected)
+			}
+		})
+	}
+}
+
+// Defends the allow-list lookup: template's forced --literal-vars is safe only
+// because a non-empty reason is registered, and must not become a parity gap.
+func TestMCPFlagParityUsesAllowList(t *testing.T) {
+	key := parityToolFlag{Tool: "template", Flag: "literal-vars"}
+	if allowListedFlags[key] == "" {
+		t.Fatal("template --literal-vars has no allow-list reason")
+	}
+	gaps := collectFlagParityGapsFromTools(t, []ToolDefinition{parityToolDefinition(t, "template")})
+	unexpected := flagParityGap{Tool: key.Tool, Flag: key.Flag, Kind: gapMissingSchema}
+	if slices.Contains(gaps, unexpected) {
+		t.Fatalf("allow-listed flag was reported as missing from the schema: %v", unexpected)
+	}
+}
+
+func parityToolDefinition(t *testing.T, name string) ToolDefinition {
+	t.Helper()
+	for _, tool := range GetToolDefinitions() {
+		if tool.Name == ToolPrefix+name {
+			return tool
+		}
+	}
+	t.Fatalf("tool %s is not registered", name)
+	return ToolDefinition{}
+}
+
 // compareFlagParity is pure so a known-good control and a deliberately broken
 // copy of the parity data can exercise the guard without changing the CLI.
 func compareFlagParity(actual, pending []flagParityGap) []string {
@@ -166,13 +292,18 @@ type parityProperty struct {
 
 func collectFlagParityGaps(t *testing.T) []flagParityGap {
 	t.Helper()
+	return collectFlagParityGapsFromTools(t, GetToolDefinitions())
+}
+
+func collectFlagParityGapsFromTools(t *testing.T, tools []ToolDefinition) []flagParityGap {
+	t.Helper()
 	root := commands.NewRootCmd()
 	gapSet := make(map[flagParityGap]bool)
 	add := func(tool, flag, kind string) {
 		gapSet[flagParityGap{Tool: tool, Flag: flag, Kind: kind}] = true
 	}
 
-	for _, tool := range GetToolDefinitions() {
+	for _, tool := range tools {
 		name := strings.TrimPrefix(tool.Name, ToolPrefix)
 		var schema paritySchema
 		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
@@ -218,8 +349,12 @@ func collectFlagParityGaps(t *testing.T) []flagParityGap {
 					}
 				}
 			}
-			if slices.Equal(control, probe) && !positionalProperties[parityToolFlag{Tool: name, Flag: property}] {
+			propertyKey := parityToolFlag{Tool: name, Flag: property}
+			if slices.Equal(control, probe) && !positionalProperties[propertyKey] {
 				add(name, property, gapNoArgv)
+			}
+			if positionalProperties[propertyKey] {
+				continue
 			}
 			for _, flag := range changedParityFlags(control, probe, flags) {
 				exposed[flag] = true
